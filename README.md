@@ -10,6 +10,7 @@
 | 🔁 LoRA 轮转 | GULU工具箱/LoRA | 登记一组 LoRA，一次运行逐个出图 |
 | 🏷️ GULU 提示词提取 | GULU工具箱/文本 | 从图像后处理节点导出的单张图片里读出提示词，只有一个字符串输出 |
 | 📝 批量提示词顺序导入 | GULU工具箱/导入 | 一个文本文件里多条正面提示词，逐条喂给工作流，跑完自动停 |
+| 🧹 提示词清洗 | GULU工具箱/文本 | 把反推模型吐的 caption 洗成能直接用的单段提示词：删引号内容 / 统一腿袜写法 / 删程度副词与缺失清单 |
 
 **🏷️ 提示词提取**会显示读到的图片缩略图，**📂/📝 两个批量导入**会在节点下方显示 `第 x / y` 与当前内容；其余节点不在画布上显示预览，需要看结果请接 ComfyUI 自带的预览节点，或直接看保存目录。
 
@@ -441,6 +442,67 @@ ComfyUI 在内存里传的是纯像素张量，图片里的文本元数据在加
 
 ---
 
+# 🧹 提示词清洗
+
+**接在反推模型后面，把 caption 洗成能直接喂编码器的单段提示词。** 只做机械替换，不改写语义、不增删画面内容。
+
+| 端口 | 类型 | 说明 |
+|---|---|---|
+| text | STRING | 上游 `XB_llamaInstruct` 之类的文本输出（强制连线输入，不能手填） |
+| text | STRING | 清洗后的单段提示词 |
+
+| 参数 | 说明 |
+|---|---|
+| enabled | 开 = 清洗；关 = 原样透传，方便对比清洗前后 |
+
+控制台每次会打一行 `[GULU提示词清洗] 原长 -> 新长 字符`。
+
+## 为什么需要它
+
+视觉模型反推有两类毛病**改提示词压不住**，每一轮都漏 1~2 处：
+
+- 程度副词：`slightly`、`gently`、`mostly`
+- 成对引号里的图内文字：`"Ride Skyway" appears above her head`
+- 缺失清单：`No earrings are visible.`、`She holds nothing.`
+
+实测（Qwen3.5-9B Q6_K，12 张图）：原始 8 处硬违规 → 清洗后 2 处；换一组没参与调参的图，11 处 → 0 处。
+
+## 它做的六件事
+
+| # | 动作 | 例子 |
+|---|---|---|
+| ① | 引号连同内容整段删除 | `"Ride Skyway" appears above her head.` → 整句丢弃 |
+| ② | 多段 / 换行 → 单段 | — |
+| ③ | 白 / 黑腿部衣物统一，砍掉覆盖范围 | `white lace thigh-high stockings covering both legs from mid-thigh to ankle` → `white stockings` |
+| ④ | 删程度副词、`sheer`/`transparent` 类违禁词、hedge 词 | `leans slightly forward` → `leans forward` |
+| ⑤ | 删缺失清单子句 | `She holds nothing. No earrings are visible.` → 全删 |
+| ⑥ | 删悬空残句、缝合标点、句首大写收尾 | `stands before a, with.` → `stands before a.` |
+
+附带几条小修：`swoosh` → `curved stripe`（避免暗示耐克）、`girl` → `woman`、`12:34` → `a small readout`、`Japanese characters` → `rows of small printed marks`。
+
+## 例子
+
+```
+IN : She leans slightly forward. She wears white lace thigh-high stockings covering both legs
+     from mid-thigh down to the ankles where they meet red sneakers. No earrings are visible.
+OUT: She leans forward. She wears white stockings.
+```
+
+```
+IN : She holds a sheer curtain and a glossy bag with a swoosh-like mark.
+OUT: She holds a curtain and a bag with a curved stripe mark.
+```
+
+## 注意
+
+- **它不判断对错，只按规则换字**。模型把浅灰袜看成白袜、把腰带看成配件，它救不了——那是视觉判断问题。
+- 砍覆盖范围是**故意**的：模型爱写 `from waist to ankle`，但十次有八次是错的，固定写法只要 `white stockings`。
+- 判断残句用的是「少于 3 个英文词就丢」，所以极短的合法句（如 `Black stockings.`）单独开了白名单保留。
+- 纯标准库 `re`，无额外依赖。同样的逻辑另有一份独立脚本版 `G:\AIgo\scripts\_clean_prompt.py`，可以直接在命令行批量洗一个目录。
+- 配套提示词：`系统提示词-非裸露擦边反推版-HY5-无字版.txt`（禁令前置 + 9 个编号输出槽位，比散文式长提示词执行率高得多）。
+
+---
+
 ## 常见问题
 
 **节点列表里找不到？**
@@ -487,7 +549,8 @@ ComfyUI-GULU-Toolbox/
 │   ├── node_batch_loader.py   📂 图像批量循环导入
 │   ├── node_lora_cycle.py     🔁 LoRA 轮转
 │   ├── node_gulu_extract.py   🏷️ GULU 提示词提取
-│   └── node_prompt_loader.py  📝 批量提示词顺序导入
+│   ├── node_prompt_loader.py  📝 批量提示词顺序导入
+│   └── node_prompt_clean.py   🧹 提示词清洗
 ├── web/js/gulu_toolbox.js      参数显隐联动 + 面板 + 循环推进
 └── README.md
 ```

@@ -10,6 +10,7 @@ GULU工具箱（ComfyUI-GULU-Toolbox）
     🔁 LoRA 轮转         —— 登记多个 LoRA，一次运行逐个出图
     🏷️ GULU 提示词提取   —— 从单张图片里读出提示词，只有一个字符串输出
     📝 批量提示词顺序导入 —— 一个文本文件里多条正面提示词，逐条喂给工作流
+    🧹 提示词清洗        —— 把反推出的 caption 洗成可直接喂编码器的单段提示词
 
 仅依赖 ComfyUI 自带环境（Pillow / numpy / torch），无需额外安装。
 """
@@ -20,6 +21,7 @@ from .py.node_batch_loader import ImageBatchLoopLoader
 from .py.node_lora_cycle import LoRACycleCN
 from .py.node_gulu_extract import GuluPromptExtractCN
 from .py.node_prompt_loader import PromptBatchLoopLoader
+from .py.node_prompt_clean import PromptCleanCN
 
 NODE_CLASS_MAPPINGS = {
     # 注意：ImagePostExportCN 这个 ID 不要改，已有工作流引用了它
@@ -29,6 +31,7 @@ NODE_CLASS_MAPPINGS = {
     "LoRACycleCN": LoRACycleCN,
     "GuluPromptExtractCN": GuluPromptExtractCN,
     "PromptBatchLoopLoader": PromptBatchLoopLoader,
+    "PromptCleanCN": PromptCleanCN,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -38,6 +41,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LoRACycleCN": "🔁 LoRA 轮转",
     "GuluPromptExtractCN": "🏷️ GULU 提示词提取",
     "PromptBatchLoopLoader": "📝 批量提示词顺序导入",
+    "PromptCleanCN": "🧹 提示词清洗",
 }
 
 WEB_DIRECTORY = "./web"
@@ -48,4 +52,4 @@ __all__ = [
     "WEB_DIRECTORY",
 ]
 
-print("[GULU工具箱] 已加载：图像后处理导出 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / GULU 提示词提取 / 批量提示词顺序导入")
+print("[GULU工具箱] 已加载：图像后处理导出 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / GULU 提示词提取 / 批量提示词顺序导入 / 提示词清洗")
