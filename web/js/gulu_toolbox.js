@@ -60,6 +60,9 @@ const ITP_NODES = {
     loop: true,          // 和图片批量同一套推进机制
     panel: "prompt",     // 显示 第 x/y 条 + 文件名 + 提示词预览
     pick: { widget: "提示词文件", label: "📂 选择文件上传", accept: ".txt,.md,.text,text/plain" },
+    // 老工作流存的是按位置的 widgets_values，没有这两项 → 前端会塞空串，
+    // 后端 int('') 会炸，所以这里补成默认值（与后端 DEFAULT_SHORT_EDGE 保持一致）
+    defaults: { "短边": 1440, "未标朝向": "竖屏 9:16" },
   },
   GuluPromptExtractCN: {
     rules: {},
@@ -1026,6 +1029,19 @@ function itpAddPicker(node, conf) {
   itpWireDrop(node, target, conf.accept);
 }
 
+/* 老工作流里没有的新参数，值会是空串 / undefined → 补成默认值，别让后端去猜 */
+function itpFillDefaults(node, defaults) {
+  if (!defaults || !node.widgets) return;
+  for (const name of Object.keys(defaults)) {
+    const w = node.widgets.find((x) => x.name === name);
+    if (!w) continue;
+    const v = w.value;
+    if (v === "" || v === null || v === undefined) {
+      w.value = defaults[name];
+    }
+  }
+}
+
 /* ==================================================================
  * 注册
  * ================================================================== */
@@ -1058,6 +1074,7 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
 
           // 「选择文件上传」按钮（放在所有控件之后）
           if (conf.pick) itpAddPicker(node, conf.pick);
+          if (conf.defaults) itpFillDefaults(node, conf.defaults);
 
           // 内部参数：直接不显示
           for (const name of hidden) itpShow(find(name), false);
@@ -1109,6 +1126,7 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
         setTimeout(() => {
           try {
             const find = (n) => node.widgets && node.widgets.find((w) => w.name === n);
+            if (conf.defaults) itpFillDefaults(node, conf.defaults);
             for (const name of hidden) itpShow(find(name), false);
             itpRefresh(node, rules);
             itpFit(node);

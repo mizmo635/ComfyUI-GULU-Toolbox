@@ -26,6 +26,10 @@ SEP_MODES = ["空行", "---", "自定义"]
 # 没写标记时的兜底朝向
 ORIENT_FALLBACK = ["竖屏 9:16", "横屏 16:9"]
 
+# 缺参数时的兜底值（老工作流里这两个字段是空的）
+DEFAULT_SHORT_EDGE = 1440
+DEFAULT_ORIENT = "竖屏 9:16"
+
 # 注释行前缀（整行以它开头就跳过）
 COMMENT_PREFIX = "#"
 
@@ -67,9 +71,24 @@ def split_orientation(text):
     return cleaned, found
 
 
+def as_int(value, default):
+    """把参数转成 int；空串 / None / 乱填都退回 default。
+
+    必须容错：老工作流存的是按位置的 widgets_values，没有这几个新参数，
+    前端会把它们当成空字符串塞进来，直接 int('') 会炸。
+    """
+    try:
+        text = str(value).strip()
+        if not text:
+            return default
+        return int(float(text))
+    except (TypeError, ValueError):
+        return default
+
+
 def calc_size(portrait, short_edge):
     """短边固定，按 9:16 推另一边。两边都对 8 取整（VAE 要求）。"""
-    s = max(64, int(short_edge))
+    s = max(64, as_int(short_edge, DEFAULT_SHORT_EDGE))
     s = int(round(s / 8.0)) * 8
     long_edge = int(round(s * 16 / 9 / 8.0)) * 8
     return (s, long_edge) if portrait else (long_edge, s)
@@ -205,12 +224,12 @@ class PromptBatchLoopLoader:
                 }),
                 # ↓ 下面两个特意放在最后：老工作流存的是按顺序的位置值，插在前面会把参数错位
                 "短边": ("INT", {
-                    "default": 1440, "min": 256, "max": 8192, "step": 8,
+                    "default": DEFAULT_SHORT_EDGE, "min": 256, "max": 8192, "step": 8,
                     "tooltip": "固定短边像素。竖屏输出 短边×长边（1440 → 1440×2560），横屏输出 长边×短边（2560×1440）。"
                                "自动按 8 取整。",
                 }),
                 "未标朝向": (ORIENT_FALLBACK, {
-                    "default": "竖屏 9:16",
+                    "default": DEFAULT_ORIENT,
                     "tooltip": "提示词里没写 [9:16] / [16:9] 这类标记时，按这个朝向算。",
                 }),
             },
@@ -219,7 +238,7 @@ class PromptBatchLoopLoader:
     # ---------------------------------------------------------------- 执行
 
     def run(self, 提示词文件, 分隔符, 自定义分隔符, 跳过注释行, 合并条目内换行,
-            起始索引, 加载数量, 循环位置=0, 短边=1440, 未标朝向="竖屏 9:16"):
+            起始索引, 加载数量, 循环位置=0, 短边=DEFAULT_SHORT_EDGE, 未标朝向=DEFAULT_ORIENT):
 
         raw = str(提示词文件 or "").strip()
         if not raw:
@@ -261,7 +280,8 @@ class PromptBatchLoopLoader:
         # 横竖屏：先看提示词里的标记，没有就按「未标朝向」
         prompt, orient = split_orientation(prompt)
         if orient is None:
-            orient = str(未标朝向 or "").startswith("竖")
+            fallback = str(未标朝向 or "").strip() or DEFAULT_ORIENT
+            orient = fallback.startswith("竖")
         width, height = calc_size(orient, 短边)
         res = f"{width}x{height}"
         orient_cn = "竖屏" if orient else "横屏"
