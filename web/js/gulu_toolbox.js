@@ -730,7 +730,8 @@ function itpUpdatePromptPanel(node, message) {
   if (!item) return;
 
   ui.l1.textContent = `${item.index + 1} / ${item.total}`;
-  ui.l2.textContent = `${item.name || ""}  ·  ${item.chars || 0} 字`;
+  const size = item.res ? `  ·  ${item.orient || ""} ${item.res}` : "";
+  ui.l2.textContent = `${item.name || ""}${size}  ·  ${item.chars || 0} 字`;
   ui.l2.title = item.path || item.name || "";
   ui.box.textContent = item.text || item.preview || "";
   itpDirty(node);

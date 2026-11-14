@@ -23,6 +23,9 @@ from .core import CATEGORY_LOADER, resolve_file_path
 # 分隔符模式
 SEP_MODES = ["空行", "---", "自定义"]
 
+# 没写标记时的兜底朝向
+ORIENT_FALLBACK = ["竖屏 9:16", "横屏 16:9"]
+
 # 注释行前缀（整行以它开头就跳过）
 COMMENT_PREFIX = "#"
 
@@ -31,6 +34,45 @@ ENCODINGS = ("utf-8-sig", "utf-8", "gb18030", "latin-1")
 
 # 默认留空：不猜用户的目录，填了才跑
 DEFAULT_FILE = ""
+
+# ---------------------------------------------------------------- 横竖屏识别码
+#
+# 写在提示词里任意位置（括号包起来，中英文括号都认），输出前会被剔掉：
+#     [9:16]  [16:9]  [竖]  [横]  [竖屏]  [横屏]  [portrait]  [landscape]
+# 认不出来的按「未标朝向」参数处理，不报错。
+ORIENT_TOKENS = {
+    "9:16": True, "16:9": False,
+    "竖": True, "横": False,
+    "竖屏": True, "横屏": False,
+    "portrait": True, "landscape": False,
+}
+
+# 括号包起来的识别码（半角 [] 与全角 【】 都认；大小写不敏感）
+ORIENT_RE = re.compile(
+    r"[\[【]\s*(9:16|16:9|竖屏|横屏|竖|横|portrait|landscape)\s*[\]】]",
+    re.IGNORECASE,
+)
+
+
+def split_orientation(text):
+    """从提示词里抠出横竖屏标记。返回 (清理后的文本, True=竖屏 / False=横屏 / None=没标)。"""
+    found = None
+    for m in ORIENT_RE.finditer(text):
+        if found is None:
+            found = ORIENT_TOKENS.get(m.group(1).lower())
+    if found is None:
+        return text, None
+    cleaned = ORIENT_RE.sub(" ", text)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned, found
+
+
+def calc_size(portrait, short_edge):
+    """短边固定，按 9:16 推另一边。两边都对 8 取整（VAE 要求）。"""
+    s = max(64, int(short_edge))
+    s = int(round(s / 8.0)) * 8
+    long_edge = int(round(s * 16 / 9 / 8.0)) * 8
+    return (s, long_edge) if portrait else (long_edge, s)
 
 
 # ---------------------------------------------------------------- 读取与切分
@@ -109,12 +151,13 @@ class PromptBatchLoopLoader:
 
     CATEGORY = CATEGORY_LOADER
     FUNCTION = "run"
-    RETURN_TYPES = ("STRING", "STRING", "INT")
-    RETURN_NAMES = ("提示词", "文件名", "序号")
+    RETURN_TYPES = ("STRING", "STRING", "INT", "INT", "INT", "STRING")
+    RETURN_NAMES = ("提示词", "文件名", "序号", "宽", "高", "分辨率")
     OUTPUT_NODE = True
     DESCRIPTION = (
         "一个文本文件里放多条正面提示词（默认空行分隔），每轮工作流取一条，"
         "整轮跑完自动推进下一条，跑完自动停。和「📂 图像批量顺序导入」配对使用即可按顺序配图配词。"
+        "提示词里写 [9:16] 或 [16:9] 就能自动出对应朝向的宽高（短边固定），标记不会进提示词。"
     )
 
     @classmethod
@@ -160,13 +203,23 @@ class PromptBatchLoopLoader:
                     "default": 0, "min": 0, "max": 999999, "step": 1,
                     "tooltip": "内部参数：每轮由前端自动 +1，不要手动填。想指定从第几条开始请用上面的「起始索引」。",
                 }),
+                # ↓ 下面两个特意放在最后：老工作流存的是按顺序的位置值，插在前面会把参数错位
+                "短边": ("INT", {
+                    "default": 1440, "min": 256, "max": 8192, "step": 8,
+                    "tooltip": "固定短边像素。竖屏输出 短边×长边（1440 → 1440×2560），横屏输出 长边×短边（2560×1440）。"
+                               "自动按 8 取整。",
+                }),
+                "未标朝向": (ORIENT_FALLBACK, {
+                    "default": "竖屏 9:16",
+                    "tooltip": "提示词里没写 [9:16] / [16:9] 这类标记时，按这个朝向算。",
+                }),
             },
         }
 
     # ---------------------------------------------------------------- 执行
 
     def run(self, 提示词文件, 分隔符, 自定义分隔符, 跳过注释行, 合并条目内换行,
-            起始索引, 加载数量, 循环位置=0):
+            起始索引, 加载数量, 循环位置=0, 短边=1440, 未标朝向="竖屏 9:16"):
 
         raw = str(提示词文件 or "").strip()
         if not raw:
@@ -205,12 +258,21 @@ class PromptBatchLoopLoader:
         name = os.path.basename(path)
         more = (not forced_stop) and (idx + 1 < total)
 
+        # 横竖屏：先看提示词里的标记，没有就按「未标朝向」
+        prompt, orient = split_orientation(prompt)
+        if orient is None:
+            orient = str(未标朝向 or "").startswith("竖")
+        width, height = calc_size(orient, 短边)
+        res = f"{width}x{height}"
+        orient_cn = "竖屏" if orient else "横屏"
+
         # 面板预览：压成一行、截断
         preview = " ".join(prompt.split())
         if len(preview) > 90:
             preview = preview[:90] + "…"
 
-        print(f"[GULU工具箱] 提示词导入 {idx + 1}/{total}：{name}（{enc}） {len(prompt)} 字 "
+        print(f"[GULU工具箱] 提示词导入 {idx + 1}/{total}：{name}（{enc}） {len(prompt)} 字 · "
+              f"{orient_cn} {res} "
               f"{'→ 自动继续下一条' if more else '→ 本批最后一条，结束'}")
         print(f"[GULU工具箱] 当前提示词：{preview}")
 
@@ -228,6 +290,10 @@ class PromptBatchLoopLoader:
                 "text": prompt,          # 完整内容，给节点面板滚动显示
                 "chars": len(prompt),
                 "encoding": enc,
+                "orient": orient_cn,
+                "width": width,
+                "height": height,
+                "res": res,
             }]},
-            "result": (prompt, name, idx),
+            "result": (prompt, name, idx, width, height, res),
         }
