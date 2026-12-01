@@ -6,3 +6,11 @@ Thumbs.db
 *.log
 .venv/
 venv/
+
+# 本地改动前的备份（bak.py 生成，不随仓库走）
+*.bak
+*.bak-*
+_backup/
+
+# 随机提示词词库与内容规则：只留在本机，不进公开仓库
+data/

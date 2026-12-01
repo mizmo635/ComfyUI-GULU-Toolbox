@@ -23,12 +23,25 @@ from .core import CATEGORY_LOADER, resolve_file_path
 # 分隔符模式
 SEP_MODES = ["空行", "---", "自定义"]
 
-# 没写标记时的兜底朝向
-ORIENT_FALLBACK = ["竖屏 9:16", "横屏 16:9"]
+# 没写标记时的兜底朝向（老值保留在列表里，避免老工作流提交时报「值不在列表中」）
+ORIENT_FALLBACK = ["竖屏 2:3", "横屏 16:9", "竖屏 9:16", "横屏 3:2"]
 
 # 缺参数时的兜底值（老工作流里这两个字段是空的）
 DEFAULT_SHORT_EDGE = 1440
-DEFAULT_ORIENT = "竖屏 9:16"
+DEFAULT_ORIENT = "竖屏 2:3"
+
+# 默认的宽高比（写成 宽:高，节点上可以随时改）
+DEFAULT_PORTRAIT_RATIO = "2:3"
+DEFAULT_LANDSCAPE_RATIO = "16:9"
+
+# 解析失败时的兜底倍数（由上面两个默认值算出来）
+PORTRAIT_RATIO = 2160 / 1440        # 1.5   = 2:3
+LANDSCAPE_RATIO = 2560 / 1440       # 1.778 = 16:9
+
+# 允许的极端比例范围（短边 : 长边），挡住 1:99 这种手滑填法把显存打爆
+# 4 倍已经够用（1440 → 5760），再大就该拆图了
+RATIO_MIN = 0.25
+RATIO_MAX = 4.0
 
 # 注释行前缀（整行以它开头就跳过）
 COMMENT_PREFIX = "#"
@@ -42,9 +55,11 @@ DEFAULT_FILE = ""
 # ---------------------------------------------------------------- 横竖屏识别码
 #
 # 写在提示词里任意位置（括号包起来，中英文括号都认），输出前会被剔掉：
-#     [9:16]  [16:9]  [竖]  [横]  [竖屏]  [横屏]  [portrait]  [landscape]
+#     [2:3]  [3:2]  [9:16]  [16:9]  [竖]  [横]  [竖屏]  [横屏]  [portrait]  [landscape]
+# 标记只决定「朝向」，具体像素由上面的 PORTRAIT_RATIO / LANDSCAPE_RATIO 决定。
 # 认不出来的按「未标朝向」参数处理，不报错。
 ORIENT_TOKENS = {
+    "2:3": True, "3:2": False,
     "9:16": True, "16:9": False,
     "竖": True, "横": False,
     "竖屏": True, "横屏": False,
@@ -53,7 +68,7 @@ ORIENT_TOKENS = {
 
 # 括号包起来的识别码（半角 [] 与全角 【】 都认；大小写不敏感）
 ORIENT_RE = re.compile(
-    r"[\[【]\s*(9:16|16:9|竖屏|横屏|竖|横|portrait|landscape)\s*[\]】]",
+    r"[\[【]\s*(2:3|3:2|9:16|16:9|竖屏|横屏|竖|横|portrait|landscape)\s*[\]】]",
     re.IGNORECASE,
 )
 
@@ -86,11 +101,46 @@ def as_int(value, default):
         return default
 
 
-def calc_size(portrait, short_edge):
-    """短边固定，按 9:16 推另一边。两边都对 8 取整（VAE 要求）。"""
+def parse_ratio(text, default_ratio):
+    """
+    把用户填的 "2:3" / "16:9" 解析成 (宽, 高)。
+
+    容错优先：全角冒号、斜杠、x、星号都当分隔符；写错了就用默认值，不报错、不中断批量。
+    """
+    raw = str(text or "").strip().lower()
+    if raw:
+        for ch in ("：", "/", "\\", "x", "*", "比"):
+            raw = raw.replace(ch, ":")
+        parts = [p.strip() for p in raw.split(":") if p.strip()]
+        if len(parts) == 2:
+            try:
+                w, h = float(parts[0]), float(parts[1])
+                if w > 0 and h > 0:
+                    return w, h
+            except ValueError:
+                pass
+    return default_ratio
+
+
+def calc_size(portrait, short_edge,
+              portrait_ratio=DEFAULT_PORTRAIT_RATIO,
+              landscape_ratio=DEFAULT_LANDSCAPE_RATIO):
+    """
+    短边固定，按朝向各自的宽高比推另一边：
+        竖屏：宽 = 短边，高 = 短边 × (高/宽)   → 2:3  + 1440 = 1440×2160
+        横屏：高 = 短边，宽 = 短边 × (宽/高)   → 16:9 + 1440 = 2560×1440
+    两边都对 8 取整（VAE 要求）。
+    """
     s = max(64, as_int(short_edge, DEFAULT_SHORT_EDGE))
     s = int(round(s / 8.0)) * 8
-    long_edge = int(round(s * 16 / 9 / 8.0)) * 8
+
+    rw, rh = parse_ratio(
+        portrait_ratio if portrait else landscape_ratio,
+        (2.0, 3.0) if portrait else (16.0, 9.0),
+    )
+    factor = (rh / rw) if portrait else (rw / rh)
+    factor = max(RATIO_MIN, min(RATIO_MAX, factor))   # 挡住 1:99 这种极端填法
+    long_edge = int(round(s * factor / 8.0)) * 8
     return (s, long_edge) if portrait else (long_edge, s)
 
 
@@ -176,7 +226,8 @@ class PromptBatchLoopLoader:
     DESCRIPTION = (
         "一个文本文件里放多条正面提示词（默认空行分隔），每轮工作流取一条，"
         "整轮跑完自动推进下一条，跑完自动停。和「📂 图像批量顺序导入」配对使用即可按顺序配图配词。"
-        "提示词里写 [9:16] 或 [16:9] 就能自动出对应朝向的宽高（短边固定），标记不会进提示词。"
+        "提示词里写 [2:3] 或 [16:9] 就能自动出对应朝向的宽高（短边固定）："
+        "竖屏 1440×2160、横屏 2560×1440，标记不会进提示词。"
     )
 
     @classmethod
@@ -222,15 +273,31 @@ class PromptBatchLoopLoader:
                     "default": 0, "min": 0, "max": 999999, "step": 1,
                     "tooltip": "内部参数：每轮由前端自动 +1，不要手动填。想指定从第几条开始请用上面的「起始索引」。",
                 }),
-                # ↓ 下面两个特意放在最后：老工作流存的是按顺序的位置值，插在前面会把参数错位
+                # ↓ 下面四个特意放在最后：老工作流存的是按顺序的位置值，插在前面会把参数错位
                 "短边": ("INT", {
                     "default": DEFAULT_SHORT_EDGE, "min": 256, "max": 8192, "step": 8,
-                    "tooltip": "固定短边像素。竖屏输出 短边×长边（1440 → 1440×2560），横屏输出 长边×短边（2560×1440）。"
-                               "自动按 8 取整。",
+                    "tooltip": "固定短边像素（竖图管宽度、横图管高度），自动按 8 取整。"
+                               "具体长边由下面两个比例参数决定，例如短边 1440 + 竖 2:3 = 1440×2160。",
                 }),
                 "未标朝向": (ORIENT_FALLBACK, {
                     "default": DEFAULT_ORIENT,
-                    "tooltip": "提示词里没写 [9:16] / [16:9] 这类标记时，按这个朝向算。",
+                    "tooltip": "提示词里没写 [2:3] / [16:9] 这类标记时，按这个朝向算。"
+                               "这里只管「竖还是横」，具体比例看下面两个参数。"
+                               "「竖屏 9:16」是旧写法，行为和「竖屏 2:3」一样。",
+                }),
+                "竖图比例": ("STRING", {
+                    "default": DEFAULT_PORTRAIT_RATIO,
+                    "multiline": False,
+                    "tooltip": "竖屏的 宽:高，默认 2:3（短边 1440 → 1440×2160）。"
+                               "想要 9:16 就填 9:16（→ 1440×2560），3:4 就填 3:4（→ 1440×1920）。"
+                               "冒号 / 斜杠 / x 都认，填错自动退回 2:3，不会中断批量。",
+                }),
+                "横图比例": ("STRING", {
+                    "default": DEFAULT_LANDSCAPE_RATIO,
+                    "multiline": False,
+                    "tooltip": "横屏的 宽:高，默认 16:9（短边 1440 → 2560×1440）。"
+                               "想要 3:2 就填 3:2（→ 2160×1440），2:1 就填 2:1（→ 2880×1440）。"
+                               "冒号 / 斜杠 / x 都认，填错自动退回 16:9，不会中断批量。",
                 }),
             },
         }
@@ -238,7 +305,8 @@ class PromptBatchLoopLoader:
     # ---------------------------------------------------------------- 执行
 
     def run(self, 提示词文件, 分隔符, 自定义分隔符, 跳过注释行, 合并条目内换行,
-            起始索引, 加载数量, 循环位置=0, 短边=DEFAULT_SHORT_EDGE, 未标朝向=DEFAULT_ORIENT):
+            起始索引, 加载数量, 循环位置=0, 短边=DEFAULT_SHORT_EDGE, 未标朝向=DEFAULT_ORIENT,
+            竖图比例=DEFAULT_PORTRAIT_RATIO, 横图比例=DEFAULT_LANDSCAPE_RATIO):
 
         raw = str(提示词文件 or "").strip()
         if not raw:
@@ -282,9 +350,17 @@ class PromptBatchLoopLoader:
         if orient is None:
             fallback = str(未标朝向 or "").strip() or DEFAULT_ORIENT
             orient = fallback.startswith("竖")
-        width, height = calc_size(orient, 短边)
+        width, height = calc_size(orient, 短边, 竖图比例, 横图比例)
         res = f"{width}x{height}"
         orient_cn = "竖屏" if orient else "横屏"
+        # 日志打印「实际生效」的比例：填错被退回默认时，这里会显示默认值，一眼能看出来
+        rw, rh = parse_ratio(竖图比例 if orient else 横图比例,
+                             (2.0, 3.0) if orient else (16.0, 9.0))
+        raw_factor = (rh / rw) if orient else (rw / rh)
+        clamped = max(RATIO_MIN, min(RATIO_MAX, raw_factor))
+        ratio_cn = f"{rw:g}:{rh:g}"
+        if abs(clamped - raw_factor) > 1e-6:
+            ratio_cn += f"（已钳到 {clamped:g} 倍）"
 
         # 面板预览：压成一行、截断
         preview = " ".join(prompt.split())
@@ -292,7 +368,7 @@ class PromptBatchLoopLoader:
             preview = preview[:90] + "…"
 
         print(f"[GULU工具箱] 提示词导入 {idx + 1}/{total}：{name}（{enc}） {len(prompt)} 字 · "
-              f"{orient_cn} {res} "
+              f"{orient_cn} {ratio_cn} {res} "
               f"{'→ 自动继续下一条' if more else '→ 本批最后一条，结束'}")
         print(f"[GULU工具箱] 当前提示词：{preview}")
 
@@ -311,6 +387,7 @@ class PromptBatchLoopLoader:
                 "chars": len(prompt),
                 "encoding": enc,
                 "orient": orient_cn,
+                "ratio": ratio_cn,
                 "width": width,
                 "height": height,
                 "res": res,

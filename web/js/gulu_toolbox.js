@@ -62,12 +62,25 @@ const ITP_NODES = {
     pick: { widget: "提示词文件", label: "📂 选择文件上传", accept: ".txt,.md,.text,text/plain" },
     // 老工作流存的是按位置的 widgets_values，没有这两项 → 前端会塞空串，
     // 后端 int('') 会炸，所以这里补成默认值（与后端 DEFAULT_SHORT_EDGE 保持一致）
-    defaults: { "短边": 1440, "未标朝向": "竖屏 9:16" },
+    defaults: {
+      "短边": 1440, "未标朝向": "竖屏 2:3",
+      "竖图比例": "2:3", "横图比例": "16:9",
+    },
   },
   GuluPromptExtractCN: {
     rules: {},
     hide: [],
     pick: { widget: "图片路径", label: "📂 选择图片上传", accept: "image/*" },
+  },
+  PromptPrefixCN: {
+    rules: {},
+    hide: ["词段清单"],   // 数据容器，前端面板接管编辑
+    panel: "prefix",      // 词段编辑器 + 拼接结果预览
+  },
+  MultiLoraLoaderCN: {
+    rules: {},
+    hide: ["LoRA清单"],   // 数据容器，前端面板接管编辑
+    panel: "mlora",       // 可拖拽排序的多 LoRA 清单
   },
 };
 
@@ -142,10 +155,10 @@ function itpShow(widget, show) {
   }
 }
 
-function itpFit(node) {
+function itpFit(node, minW) {
   try {
     const cs = node.computeSize();
-    const w = Math.max(ITP_MIN_W, node.size[0] || 0);
+    const w = Math.max(minW || ITP_MIN_W, node.size[0] || 0);
     node.setSize([w, Math.max(120, cs[1])]);
   } catch (e) { /* 忽略 */ }
 }
@@ -741,6 +754,239 @@ function itpUpdatePromptPanel(node, message) {
 }
 
 /* ==================================================================
+ * 前置提示词编辑器（前置提示词拼接节点专用）
+ * ------------------------------------------------------------------
+ * 一段 = 开关 + 备注 + 内容。备注只给自己看，不进输出。
+ * 数据存进隐藏的「词段清单」widget（JSON），随工作流一起保存。
+ * 上方编辑、下方结果预览 —— 打开的词段按顺序拼，输入提示词接在后面。
+ * ================================================================== */
+
+const ITP_PREFIX_ROW_H = 84;      // 每段占多少高度（备注行 + 内容行）
+const ITP_PREFIX_VISIBLE = 5;     // 面板最多显示几段，多的滚动
+
+function itpPrefixLoad(node, listW) {
+  let items = [];
+  try {
+    const parsed = JSON.parse((listW && listW.value) || "[]");
+    if (Array.isArray(parsed)) {
+      items = parsed.map((x) => ({
+        note: String((x && x.note) || ""),
+        text: String((x && x.text) || ""),
+        on: !x || x.on !== false,
+      }));
+    }
+  } catch (e) { items = []; }
+  // 空项目：先铺 5 个空槽位，再靠「+ 添加词段」继续加
+  if (!items.length) {
+    items = [];
+    for (let i = 0; i < 5; i++) items.push({ note: "", text: "", on: true });
+  }
+  return items;
+}
+
+function itpPrefixPanelHeight(count) {
+  const rows = Math.min(Math.max(count, 1), ITP_PREFIX_VISIBLE);
+  return 30 + rows * ITP_PREFIX_ROW_H + 30 + 74 + 12;
+}
+
+function itpBuildPrefixEditor(node) {
+  const listW = node.widgets && node.widgets.find((w) => w.name === "词段清单");
+  if (listW) itpShow(listW, false);
+
+  let items = itpPrefixLoad(node, listW);
+
+  const wrap = itpDiv(
+    "display:flex;flex-direction:column;gap:5px;padding:2px 6px 8px;" +
+    "box-sizing:border-box;color:inherit;" +
+    "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;"
+  );
+
+  const head = itpDiv("display:flex;gap:4px;align-items:center;");
+  const title = itpDiv(
+    "flex:1;min-width:0;font-size:11px;opacity:.72;", "词段（上=备注 / 下=内容）"
+  );
+  const allOn = itpBtn("全开", "height:21px;padding:0 7px;font-size:10px;");
+  const allOff = itpBtn("全关", "height:21px;padding:0 7px;font-size:10px;");
+  head.appendChild(title);
+  head.appendChild(allOn);
+  head.appendChild(allOff);
+
+  const rowsBox = itpDiv(
+    "display:flex;flex-direction:column;gap:5px;overflow-y:auto;overflow-x:hidden;" +
+    "max-height:" + (ITP_PREFIX_VISIBLE * ITP_PREFIX_ROW_H) + "px;padding-right:2px;"
+  );
+
+  const foot = itpDiv("display:flex;gap:4px;align-items:center;");
+  const addBtn = itpBtn("+ 添加词段", "height:22px;padding:0 8px;font-size:11px;");
+  const counter = itpDiv("flex:1;min-width:0;text-align:right;font-size:10px;opacity:.55;", "");
+  foot.appendChild(addBtn);
+  foot.appendChild(counter);
+
+  const pvHead = itpDiv("font-size:10px;opacity:.55;padding-top:3px;", "拼接预览（启用的词段）：");
+  const pv = itpDiv(
+    "font-size:11px;line-height:1.4;opacity:.9;color:inherit;white-space:pre-wrap;" +
+    "word-break:break-word;user-select:text;-webkit-user-select:text;cursor:text;" +
+    "max-height:48px;overflow-y:auto;padding:4px 6px;border-radius:5px;" +
+    "background:rgba(0,0,0,.18);border:1px solid rgba(128,128,128,.22);", ""
+  );
+
+  wrap.appendChild(head);
+  wrap.appendChild(rowsBox);
+  wrap.appendChild(foot);
+  wrap.appendChild(pvHead);
+  wrap.appendChild(pv);
+
+  const widget = node.addDOMWidget("前置词段面板", "gulu_prefix_editor", wrap, {
+    serialize: false,
+    hideOnZoom: false,
+  });
+  widget.computeSize = function (width) {
+    return [Math.max(340, width || 360), itpPrefixPanelHeight(items.length)];
+  };
+
+  function sepOf() {
+    const w = node.widgets && node.widgets.find((x) => x.name === "分隔符");
+    return (w && typeof w.value === "string") ? w.value : ", ";
+  }
+
+  function preview() {
+    const parts = items
+      .filter((it) => it.on && it.text.trim())
+      .map((it) => it.text.trim().replace(/,+$/, "").trim());
+    pv.textContent = parts.join(sepOf())
+      || "（还没有启用的词段；运行后输入提示词会接在后面）";
+  }
+
+  function save(fit) {
+    if (listW) listW.value = JSON.stringify(items);
+    counter.textContent = items.length + " 段 / " + items.filter((x) => x.on).length + " 启用";
+    preview();
+    if (fit !== false) { itpFit(node); itpDirty(node); }
+    else itpDirty(node);
+  }
+
+  function render() {
+    rowsBox.innerHTML = "";
+    if (!items.length) {
+      rowsBox.appendChild(itpDiv(
+        "font-size:11px;opacity:.45;text-align:center;padding:8px 0;",
+        "点下面「+ 添加词段」开始"
+      ));
+      save();
+      return;
+    }
+
+    items.forEach((it, i) => {
+      const row = itpDiv(
+        "display:flex;flex-direction:column;gap:3px;padding:4px 5px 5px;border-radius:6px;" +
+        "background:" + (it.on ? "rgba(128,128,128,.10)" : "rgba(0,0,0,.12)") + ";" +
+        "border:1px solid rgba(128,128,128," + (it.on ? ".24" : ".12") + ");" +
+        "opacity:" + (it.on ? "1" : ".55") + ";"
+      );
+
+      // 第一行：开关 + 备注 + 上移 / 下移 / 删除
+      const line1 = itpDiv("display:flex;align-items:center;gap:4px;");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = it.on;
+      cb.title = "关掉则这段不进提示词";
+      cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
+      cb.addEventListener("change", () => { it.on = cb.checked; render(); });
+
+      const note = document.createElement("input");
+      note.type = "text";
+      note.value = it.note;
+      note.placeholder = "备注：这段是干嘛的（不进输出）";
+      note.style.cssText =
+        "flex:1;min-width:0;height:21px;border-radius:5px;padding:0 6px;" +
+        "border:1px solid rgba(128,128,128,.3);background:rgba(0,0,0,.2);" +
+        "color:inherit;font-size:10px;outline:none;";
+      note.addEventListener("input", () => { it.note = note.value; save(false); });
+
+      const up = itpBtn("↑", "width:18px;min-width:18px;padding:0;font-size:10px;");
+      const dn = itpBtn("↓", "width:18px;min-width:18px;padding:0;font-size:10px;");
+      const del = itpBtn("×", "width:18px;min-width:18px;padding:0;font-size:10px;opacity:.7;");
+      up.title = "上移";
+      dn.title = "下移";
+      del.title = "删除这段";
+      up.addEventListener("click", () => {
+        if (i > 0) { const t = items[i - 1]; items[i - 1] = items[i]; items[i] = t; render(); }
+      });
+      dn.addEventListener("click", () => {
+        if (i < items.length - 1) { const t = items[i + 1]; items[i + 1] = items[i]; items[i] = t; render(); }
+      });
+      del.addEventListener("click", () => { items.splice(i, 1); render(); });
+
+      line1.appendChild(cb);
+      line1.appendChild(note);
+      line1.appendChild(up);
+      line1.appendChild(dn);
+      line1.appendChild(del);
+
+      // 第二行：词段正文
+      const body = document.createElement("textarea");
+      body.value = it.text;
+      body.placeholder = "词段内容（英文词组，如：long silver hair）";
+      body.rows = 2;
+      body.style.cssText =
+        "width:100%;box-sizing:border-box;min-height:38px;resize:vertical;" +
+        "border-radius:5px;padding:3px 6px;border:1px solid rgba(128,128,128,.3);" +
+        "background:rgba(0,0,0,.2);color:inherit;font-size:11px;line-height:1.35;" +
+        "outline:none;font-family:inherit;";
+      body.addEventListener("input", () => { it.text = body.value; save(false); });
+
+      row.appendChild(line1);
+      row.appendChild(body);
+      rowsBox.appendChild(row);
+    });
+    save();
+  }
+
+  allOn.addEventListener("click", () => { items.forEach((x) => { x.on = true; }); render(); });
+  allOff.addEventListener("click", () => { items.forEach((x) => { x.on = false; }); render(); });
+  addBtn.addEventListener("click", () => {
+    items.push({ note: "", text: "", on: true });
+    render();
+    rowsBox.scrollTop = rowsBox.scrollHeight;
+  });
+
+  // 分隔符改了也刷一次预览
+  const sepW = node.widgets && node.widgets.find((x) => x.name === "分隔符");
+  if (sepW && !sepW.__guluPrefixHooked) {
+    sepW.__guluPrefixHooked = true;
+    const prev = sepW.callback;
+    sepW.callback = function () {
+      const out = prev ? prev.apply(this, arguments) : undefined;
+      preview();
+      return out;
+    };
+  }
+
+  node.__guluPrefixUI = { pv };
+  node.__guluPrefixEditor = {
+    reload: function () { items = itpPrefixLoad(node, listW); render(); },
+  };
+  setTimeout(() => { render(); itpFit(node); itpDirty(node); }, 0);
+}
+
+/** 运行后把"含输入提示词"的完整结果写进预览 */
+function itpUpdatePrefixPanel(node, message) {
+  const list = message && message.gulu_prefix;
+  const item = Array.isArray(list) ? list[0] : null;
+  if (!item) return;
+  const pv = wrapPrefixPreview(node);
+  if (!pv) return;
+  pv.textContent = item.full || "（空）";
+  pv.title = "完整提示词共 " + (item.chars || 0) + " 字，启用 " + (item.segments || 0) + " 段";
+  itpDirty(node);
+}
+
+function wrapPrefixPreview(node) {
+  const w = node.__guluPrefixUI;
+  return w && w.pv ? w.pv : null;
+}
+
+/* ==================================================================
  * 循环推进（批量导入 / LoRA 轮转 专用）
  * ------------------------------------------------------------------
  * ComfyUI 的图是 DAG，线不能接回自己形成环（会被 dependency_cycle 拒绝），
@@ -1043,6 +1289,518 @@ function itpFillDefaults(node, defaults) {
 }
 
 /* ==================================================================
+ * 🧬 多 LoRA 加载器
+ * ------------------------------------------------------------------
+ * 数据全在隐藏的「LoRA清单」widget 里：
+ *   {"rows": [{"lora": "...", "on": true, "strength": 0.8}]}
+ * 一行 = ⋮ 拖拽手柄 | 开关 | 文件名 | ⓘ | ◀ 强度 ▶ | ×
+ * 行序 = 加载顺序（后端按数组顺序逐个叠加），拖 ⋮ 即改顺序。
+ * ================================================================== */
+
+const ITP_MLORA_ROW_H = 26;
+const ITP_MLORA_MAX_ROWS = 16;
+
+/** 从 widget 里读出 rows，格式不认识就当空清单 */
+function itpMloraLoad(listW) {
+  let rows = [];
+  try {
+    let data = JSON.parse((listW && listW.value) || "{}");
+    if (Array.isArray(data)) data = { rows: data };                 // 兼容纯数组
+    if (data && Array.isArray(data.rows)) {
+      rows = data.rows
+        .filter((x) => x && x.lora)
+        .map((x) => ({
+          lora: String(x.lora),
+          on: x.on !== false,
+          strength: typeof x.strength === "number" ? x.strength : 1.0,
+        }));
+    }
+  } catch (e) { rows = []; }
+  return { rows };
+}
+
+function itpMloraHeight(count, bulkOpen) {
+  const rows = Math.min(Math.max(count, 1), ITP_MLORA_MAX_ROWS);
+  let h = 26 + rows * ITP_MLORA_ROW_H + (count ? 0 : 24) + 28 + 14;
+  if (bulkOpen) h += 200;
+  return h;
+}
+
+function itpBuildMultiLora(node) {
+  if (node.__guluMLoraBuilt) return;
+  node.__guluMLoraBuilt = true;
+
+  const listW = node.widgets && node.widgets.find((w) => w.name === "LoRA清单");
+  if (listW) itpShow(listW, false);         // 原始输入框只当数据容器
+
+  const loaded = itpMloraLoad(listW);
+  let rows = loaded.rows;
+
+  const wrap = itpDiv(
+    "display:flex;flex-direction:column;gap:4px;padding:2px 6px 8px;" +
+    "box-sizing:border-box;color:inherit;" +
+    "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;"
+  );
+
+  /* ---------------- 头部：全开 / 全关 / 计数 ---------------- */
+  const head = itpDiv("display:flex;gap:4px;align-items:center;");
+  const allOn = itpBtn("全开", "height:20px;padding:0 7px;font-size:10px;");
+  const allOff = itpBtn("全关", "height:20px;padding:0 7px;font-size:10px;");
+  allOn.title = "所有行都打开";
+  allOff.title = "所有行都关掉（整块旁路，模型原样输出）";
+
+  const counter = itpDiv(
+    "flex:1;min-width:0;text-align:right;font-size:10px;opacity:.55;", ""
+  );
+
+  head.appendChild(allOn);
+  head.appendChild(allOff);
+  head.appendChild(counter);
+
+  /* ---------------- 批量添加区 ---------------- */
+  let bulkOpen = false;
+  const bulkSel = new Set();
+  let bulkQuery = "";
+  let allFiles = [];
+
+  const bulkBox = itpDiv(
+    "display:none;flex-direction:column;gap:4px;padding:5px;border-radius:6px;" +
+    "background:rgba(0,0,0,.18);border:1px solid rgba(128,128,128,.22);"
+  );
+  const qInput = document.createElement("input");
+  qInput.type = "text";
+  qInput.placeholder = "搜索：输入路径关键词过滤（如 Krea2_自建人物）";
+  qInput.style.cssText =
+    "width:100%;box-sizing:border-box;height:23px;border-radius:5px;padding:0 6px;" +
+    "border:1px solid rgba(128,128,128,.35);background:rgba(0,0,0,.28);" +
+    "color:inherit;font-size:11px;outline:none;";
+  const bList = itpDiv(
+    "display:flex;flex-direction:column;gap:1px;overflow-y:auto;overflow-x:hidden;" +
+    "max-height:120px;padding:2px;border-radius:5px;background:rgba(0,0,0,.16);"
+  );
+  const bFoot = itpDiv("display:flex;gap:4px;align-items:center;");
+  const addSelBtn = itpBtn("添加选中", "height:22px;padding:0 6px;font-size:11px;");
+  const allMatchBtn = itpBtn("全选匹配", "height:22px;padding:0 6px;font-size:11px;");
+  const bHint = itpDiv("flex:1;min-width:0;font-size:10px;opacity:.5;text-align:right;", "");
+  bFoot.appendChild(addSelBtn);
+  bFoot.appendChild(allMatchBtn);
+  bFoot.appendChild(bHint);
+  bulkBox.appendChild(qInput);
+  bulkBox.appendChild(bList);
+  bulkBox.appendChild(bFoot);
+
+  /* ---------------- 行列表 ---------------- */
+  const rowsBox = itpDiv(
+    "display:flex;flex-direction:column;gap:2px;overflow-y:auto;overflow-x:hidden;" +
+    "max-height:" + (ITP_MLORA_ROW_H * ITP_MLORA_MAX_ROWS) + "px;"
+  );
+
+  /* ---------------- 底部：下拉 + 添加 ---------------- */
+  const foot = itpDiv("display:flex;gap:4px;align-items:center;");
+  const sel = document.createElement("select");
+  sel.style.cssText =
+    "flex:1;min-width:0;height:23px;border-radius:6px;padding:0 4px;" +
+    "border:1px solid rgba(128,128,128,.35);background:rgba(0,0,0,.28);" +
+    "color:inherit;font-size:11px;outline:none;cursor:pointer;";
+  const addBtn = itpBtn("+ 添加", "height:23px;padding:0 9px;font-size:11px;");
+  const bulkBtn = itpBtn("批量", "height:23px;padding:0 7px;font-size:11px;");
+  foot.appendChild(sel);
+  foot.appendChild(addBtn);
+  foot.appendChild(bulkBtn);
+
+  wrap.appendChild(head);
+  wrap.appendChild(bulkBox);
+  wrap.appendChild(rowsBox);
+  wrap.appendChild(foot);
+
+  const widget = node.addDOMWidget("多LoRA面板", "gulu_mlora_editor", wrap, {
+    serialize: false,
+    hideOnZoom: false,
+  });
+  widget.computeSize = function (width) {
+    return [Math.max(380, width || 400), itpMloraHeight(rows.length, bulkOpen)];
+  };
+
+  /* ---------------- 存取 ---------------- */
+  function save(fit) {
+    if (listW) listW.value = JSON.stringify({ rows: rows });
+    const on = rows.filter((x) => x.on).length;
+    counter.textContent = rows.length + " 个 · " + on + " 启用";
+    itpDirty(node);
+    if (fit !== false) itpFit(node, 380);
+  }
+
+  function render() {
+    rowsBox.innerHTML = "";
+    if (!rows.length) {
+      rowsBox.appendChild(itpDiv(
+        "font-size:11px;opacity:.45;text-align:center;padding:7px 0;",
+        "还没有 LoRA：下面下拉选一个，或点「批量」一次加一堆"
+      ));
+      save();
+      return;
+    }
+
+    rows.forEach((it, i) => {
+      const row = itpDiv(
+        "display:flex;align-items:center;gap:3px;height:" + (ITP_MLORA_ROW_H - 4) + "px;" +
+        "padding:0 3px;border-radius:5px;box-sizing:border-box;" +
+        "background:" + (it.on ? "rgba(128,128,128,.10)" : "rgba(0,0,0,.14)") + ";" +
+        "border:1px solid rgba(128,128,128," + (it.on ? ".22" : ".10") + ");"
+      );
+      row.dataset.k = String(i);
+
+      /* --- ⋮ 拖拽手柄：按住上下拖 = 改顺序 --- */
+      const handle = itpDiv(
+        "flex:none;width:12px;height:100%;display:flex;align-items:center;" +
+        "justify-content:center;cursor:grab;font-size:13px;line-height:1;" +
+        "opacity:" + (it.on ? ".55" : ".3") + ";user-select:none;touch-action:none;",
+        "⋮"
+      );
+      handle.title = "按住这里上下拖动 = 调整顺序（同时就是 LoRA 加载顺序）";
+      handle.addEventListener("pointerdown", (ev) => {
+        if (rows.length < 2) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+
+        const el = row;
+        el.style.background = "rgba(124,156,255,.20)";
+        el.style.boxShadow = "0 0 0 1px rgba(124,156,255,.85)";
+        handle.style.cursor = "grabbing";
+
+        function onMove(e2) {
+          e2.preventDefault();
+          const kids = Array.from(rowsBox.children);
+          const cur = kids.indexOf(el);
+          if (cur < 0) return;
+
+          // 长清单：指针贴近上下边自动滚一点，不然拖不到看不见的行
+          const boxR = rowsBox.getBoundingClientRect();
+          if (e2.clientY < boxR.top + 14) rowsBox.scrollTop -= 8;
+          else if (e2.clientY > boxR.bottom - 14) rowsBox.scrollTop += 8;
+
+          const r = el.getBoundingClientRect();
+          if (e2.clientY < r.top && cur > 0) {
+            rowsBox.insertBefore(el, kids[cur - 1]);            // 往上挪一格
+          } else if (e2.clientY > r.bottom && cur < kids.length - 1) {
+            rowsBox.insertBefore(el, kids[cur + 2] || null);    // 往下挪一格（后面没东西就追加）
+          }
+        }
+
+        function onUp() {
+          document.removeEventListener("pointermove", onMove);
+          document.removeEventListener("pointerup", onUp);
+
+          // 按 DOM 现在的顺序重排数组（data-k 是拖动前的身份标记）
+          const order = Array.from(rowsBox.children)
+            .map((c) => Number(c.dataset.k))
+            .filter((n) => !isNaN(n));
+          const byOld = new Map(rows.map((x, idx) => [idx, x]));
+          const next = order.map((k) => byOld.get(k)).filter(Boolean);
+          if (next.length === rows.length && next.some((x, idx) => x !== rows[idx])) {
+            rows = next;
+            console.log("[GULU工具箱] LoRA 顺序：" +
+              rows.map((x) => x.lora.split(/[\\/]/).pop()).join(" → "));
+          }
+          render();
+        }
+
+        document.addEventListener("pointermove", onMove, { passive: false });
+        document.addEventListener("pointerup", onUp);
+      });
+
+      /* --- 开关 --- */
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = it.on;
+      cb.title = "关掉 = 这次不加载这一行";
+      cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
+      cb.addEventListener("change", () => { it.on = cb.checked; render(); });
+
+      /* --- 文件名 --- */
+      const nm = itpDiv(
+        "flex:1;min-width:0;font-size:11px;white-space:nowrap;overflow:hidden;" +
+        "text-overflow:ellipsis;opacity:" + (it.on ? "1" : ".42") + ";",
+        it.lora.split(/[\\/]/).pop()
+      );
+      nm.title = it.lora + "\n双击 = 快速开关";
+      nm.addEventListener("dblclick", () => { it.on = !it.on; render(); });
+
+      /* --- ⓘ 信息 --- */
+      const info = itpBtn("i", "width:16px;min-width:16px;padding:0;font-style:italic;opacity:.6;");
+      info.title = "看路径 / 底模 / 训练标签（触发词参考）";
+      info.addEventListener("click", (e2) => { e2.stopPropagation(); itpMloraInfo(info, it.lora); });
+
+      /* --- 强度 --- */
+      const dec = itpBtn("◀", "width:17px;min-width:17px;padding:0;");
+      const inc = itpBtn("▶", "width:17px;min-width:17px;padding:0;");
+      dec.title = "减 0.05";
+      inc.title = "加 0.05";
+      const val = document.createElement("input");
+      val.type = "text";
+      val.value = it.strength.toFixed(2);
+      val.title = "可以直接改数字（回车生效），范围 -10 ~ 10";
+      val.style.cssText =
+        "flex:none;width:38px;height:19px;text-align:center;font-size:11px;" +
+        "border-radius:4px;padding:0;border:1px solid rgba(128,128,128,.3);" +
+        "background:rgba(0,0,0,.22);color:inherit;outline:none;font-family:inherit;" +
+        "opacity:" + (it.on ? ".92" : ".45") + ";";
+      function commit() {
+        const v = parseFloat(val.value);
+        it.strength = isNaN(v) ? 1.0 : Math.max(-10, Math.min(10, Math.round(v * 100) / 100));
+        render();
+      }
+      val.addEventListener("change", commit);
+      val.addEventListener("keydown", (e2) => {
+        e2.stopPropagation();            // 别让 ComfyUI 把键盘当快捷键
+        if (e2.key === "Enter") val.blur();
+      });
+      dec.addEventListener("click", () => {
+        it.strength = Math.max(-10, Math.round((it.strength - 0.05) * 100) / 100);
+        render();
+      });
+      inc.addEventListener("click", () => {
+        it.strength = Math.min(10, Math.round((it.strength + 0.05) * 100) / 100);
+        render();
+      });
+
+      /* --- 删除 --- */
+      const del = itpBtn("×", "width:17px;min-width:17px;padding:0;opacity:.65;");
+      del.title = "从清单里删掉这一行";
+      del.addEventListener("click", () => { rows.splice(i, 1); render(); });
+
+      row.appendChild(handle);
+      row.appendChild(cb);
+      row.appendChild(nm);
+      row.appendChild(info);
+      row.appendChild(dec);
+      row.appendChild(val);
+      row.appendChild(inc);
+      row.appendChild(del);
+      rowsBox.appendChild(row);
+    });
+
+    save();
+  }
+
+  /* ---------------- 批量区渲染 ---------------- */
+  function updateBulkFoot(matchedCount, shownCount) {
+    const n = bulkSel.size;
+    addSelBtn.textContent = n ? `添加选中 ${n} 个` : "添加选中";
+    addSelBtn.style.opacity = n ? "1" : ".45";
+    const parts = [];
+    if (typeof matchedCount === "number") parts.push(`匹配 ${matchedCount}`);
+    if (typeof shownCount === "number" && matchedCount > shownCount) {
+      parts.push(`只显示前 ${shownCount}，缩小搜索范围`);
+    }
+    bHint.textContent = parts.join(" · ");
+  }
+
+  function renderBulk() {
+    const q = bulkQuery.trim().toLowerCase();
+    const matched = q ? allFiles.filter((f) => f.toLowerCase().indexOf(q) >= 0) : allFiles;
+    const shown = matched.slice(0, 150);
+
+    bList.innerHTML = "";
+    if (!shown.length) {
+      bList.appendChild(itpDiv(
+        "font-size:11px;opacity:.45;text-align:center;padding:8px 0;", "没有匹配的 LoRA"
+      ));
+    }
+    for (const f of shown) {
+      const row = itpDiv("display:flex;align-items:center;gap:4px;height:19px;padding:0 2px;");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = bulkSel.has(f);
+      cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
+      cb.addEventListener("change", () => {
+        if (cb.checked) bulkSel.add(f); else bulkSel.delete(f);
+        updateBulkFoot(matched.length);
+      });
+      const nm = itpDiv(
+        "flex:1;min-width:0;font-size:10px;white-space:nowrap;overflow:hidden;" +
+        "text-overflow:ellipsis;opacity:.85;", f.split(/[\\/]/).pop()
+      );
+      nm.title = f;
+      row.appendChild(cb);
+      row.appendChild(nm);
+      bList.appendChild(row);
+    }
+    updateBulkFoot(matched.length, shown.length);
+  }
+
+  function toggleBulk(open) {
+    bulkOpen = open;
+    bulkBox.style.display = bulkOpen ? "flex" : "none";
+    bulkBtn.style.background = bulkOpen ? "rgba(124,156,255,.28)" : "rgba(255,255,255,.06)";
+    if (bulkOpen) renderBulk();
+    itpFit(node, 380);
+    itpDirty(node);
+  }
+
+  bulkBtn.addEventListener("click", () => toggleBulk(!bulkOpen));
+  qInput.addEventListener("input", () => { bulkQuery = qInput.value; renderBulk(); });
+  allMatchBtn.addEventListener("click", () => {
+    const q = bulkQuery.trim().toLowerCase();
+    const matched = q ? allFiles.filter((f) => f.toLowerCase().indexOf(q) >= 0) : allFiles;
+    for (const f of matched) bulkSel.add(f);
+    renderBulk();
+  });
+  addSelBtn.addEventListener("click", () => {
+    if (!bulkSel.size) return;
+    let added = 0;
+    bulkSel.forEach((f) => {
+      if (!rows.some((x) => x.lora === f)) { rows.push({ lora: f, on: true, strength: 1.0 }); added++; }
+    });
+    bulkSel.clear();
+    bulkQuery = "";
+    qInput.value = "";
+    toggleBulk(false);
+    render();
+    console.log(`[GULU工具箱] 批量添加了 ${added} 个 LoRA`);
+  });
+
+  allOn.addEventListener("click", () => { rows.forEach((x) => { x.on = true; }); render(); });
+  allOff.addEventListener("click", () => { rows.forEach((x) => { x.on = false; }); render(); });
+
+  addBtn.addEventListener("click", () => {
+    const v = sel.value;
+    if (!v) return;
+    if (!rows.some((x) => x.lora === v)) rows.push({ lora: v, on: true, strength: 1.0 });
+    else console.log("[GULU工具箱] 清单里已经有这个 LoRA 了：" + v);
+    sel.value = "";
+    render();
+    rowsBox.scrollTop = rowsBox.scrollHeight;
+  });
+
+  itpLoraFiles().then((files) => {
+    allFiles = files.slice();
+    sel.innerHTML = "";
+    const ph = document.createElement("option");
+    ph.value = "";
+    ph.textContent = "选择要添加的 LoRA（" + files.length + " 个）";
+    sel.appendChild(ph);
+    for (const f of files) {
+      const o = document.createElement("option");
+      o.value = f;
+      o.textContent = f;
+      sel.appendChild(o);
+    }
+    render();
+  });
+
+  // 从工作流载入后，widget 值会被覆盖 → 重新读一遍
+  node.__guluMLoraEditor = {
+    reload: function () {
+      rows = itpMloraLoad(listW).rows;
+      render();
+    },
+  };
+
+  setTimeout(() => { render(); itpFit(node, 380); itpDirty(node); }, 0);
+}
+
+/* ---------------- ⓘ 弹层：LoRA 元数据 ---------------- */
+
+function itpMloraInfo(anchor, name) {
+  const old = document.getElementById("gulu-mlora-info");
+  if (old) old.remove();
+
+  const pop = document.createElement("div");
+  pop.id = "gulu-mlora-info";
+  pop.style.cssText =
+    "position:fixed;z-index:99999;width:340px;max-height:62vh;overflow:auto;" +
+    "padding:9px 11px 10px;border-radius:8px;box-sizing:border-box;" +
+    "background:rgba(30,30,36,.98);border:1px solid rgba(150,150,175,.45);" +
+    "box-shadow:0 10px 30px rgba(0,0,0,.6);color:#e9e9f0;" +
+    "font-size:11px;line-height:1.5;" +
+    "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;";
+  pop.textContent = "读取中…";
+  document.body.appendChild(pop);
+
+  function place() {
+    const r = anchor.getBoundingClientRect();
+    let left = r.left - 348;
+    if (left < 8) left = Math.min(window.innerWidth - 348, r.right + 8);
+    let top = r.bottom + 4;
+    if (top + pop.offsetHeight > window.innerHeight - 8) {
+      top = Math.max(8, window.innerHeight - pop.offsetHeight - 8);
+    }
+    pop.style.left = Math.max(8, left) + "px";
+    pop.style.top = Math.max(8, top) + "px";
+  }
+  place();
+
+  function line(k, v, mono) {
+    if (v === "" || v === null || v === undefined) return;
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:6px;align-items:flex-start;margin-top:3px;";
+    const kk = document.createElement("div");
+    kk.style.cssText = "flex:none;width:58px;opacity:.55;";
+    kk.textContent = k;
+    const vv = document.createElement("div");
+    vv.style.cssText = "flex:1;min-width:0;word-break:break-all;user-select:text;cursor:text;" +
+      (mono ? "font-family:Consolas,'Courier New',monospace;font-size:10px;" : "");
+    vv.textContent = String(v);
+    row.appendChild(kk);
+    row.appendChild(vv);
+    pop.appendChild(row);
+  }
+
+  fetch("/gulu/lora_info?name=" + encodeURIComponent(name))
+    .then((r) => r.json())
+    .then((info) => {
+      pop.innerHTML = "";
+      const title = document.createElement("div");
+      title.style.cssText = "font-size:12px;font-weight:600;word-break:break-all;";
+      title.textContent = (info.name || name).split(/[\\/]/).pop();
+      pop.appendChild(title);
+
+      if (!info.ok) {
+        line("问题", info.error || "读不到这个 LoRA");
+        place();
+        return;
+      }
+      line("清单名", info.name, true);
+      line("路径", info.path, true);
+      line("大小", (info.size_mb != null ? info.size_mb + " MB" : "")
+        + (info.mtime ? "   ·   " + info.mtime : ""));
+      const m = info.meta || {};
+      line("底模", m["底模"]);
+      const dim = [m["网络维度"] ? "dim " + m["网络维度"] : "",
+        m["网络alpha"] ? "alpha " + m["网络alpha"] : ""].filter(Boolean).join("  ");
+      line("网络", dim);
+      line("轮数", m["训练轮数"]);
+      line("触发词", m["触发词"]);
+      const tags = Array.isArray(m["标签"]) ? m["标签"] : [];
+      if (tags.length) {
+        line("高频标签", tags.map((t) => `${t.tag}(${t.n})`).join("、"));
+      }
+      place();
+    })
+    .catch((e) => {
+      pop.innerHTML = "";
+      line("读取失败", String(e));
+      place();
+    });
+
+  const close = (ev) => {
+    if (ev.type === "keydown") {
+      if (ev.key !== "Escape") return;
+    } else if (pop.contains(ev.target)) {
+      return;
+    }
+    document.removeEventListener("pointerdown", close, true);
+    document.removeEventListener("keydown", close, true);
+    pop.remove();
+  };
+  setTimeout(() => {
+    document.addEventListener("pointerdown", close, true);
+    document.addEventListener("keydown", close, true);
+  }, 0);
+}
+
+/* ==================================================================
  * 注册
  * ================================================================== */
 
@@ -1069,6 +1827,8 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
           if (conf.panel === "size") itpBuildSizePanel(node);
           if (conf.panel === "loader") itpBuildLoaderPanel(node);
           if (conf.panel === "prompt") itpBuildPromptPanel(node);
+          if (conf.panel === "prefix") itpBuildPrefixEditor(node);
+          if (conf.panel === "mlora") itpBuildMultiLora(node);
           if (conf.panel === "lora") { itpBuildLoraEditor(node); itpBuildLoraPanel(node); }
           if (conf.loop) { itpWrapQueue(itpApp()); itpHookLoopEvents(itpApp()); }
 
@@ -1110,6 +1870,7 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
             if (conf.panel === "size") itpUpdateSizePanel(this, message);
             if (conf.panel === "loader") itpUpdateLoaderPanel(this, message);
             if (conf.panel === "prompt") itpUpdatePromptPanel(this, message);
+            if (conf.panel === "prefix") itpUpdatePrefixPanel(this, message);
             if (conf.panel === "lora") itpUpdateLoraPanel(this, message);
           } catch (e) {
             console.warn("[GULU工具箱] 尺寸面板更新失败：", e);
@@ -1128,6 +1889,12 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
             const find = (n) => node.widgets && node.widgets.find((w) => w.name === n);
             if (conf.defaults) itpFillDefaults(node, conf.defaults);
             for (const name of hidden) itpShow(find(name), false);
+            if (conf.panel === "prefix" && node.__guluPrefixEditor) {
+              node.__guluPrefixEditor.reload();
+            }
+            if (conf.panel === "mlora" && node.__guluMLoraEditor) {
+              node.__guluMLoraEditor.reload();
+            }
             itpRefresh(node, rules);
             itpFit(node);
             itpDirty(node);
