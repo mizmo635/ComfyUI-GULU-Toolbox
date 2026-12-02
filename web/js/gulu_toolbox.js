@@ -1295,10 +1295,17 @@ function itpFillDefaults(node, defaults) {
  *   {"rows": [{"lora": "...", "on": true, "strength": 0.8}]}
  * 一行 = ⋮ 拖拽手柄 | 开关 | 文件名 | ⓘ | ◀ 强度 ▶ | ×
  * 行序 = 加载顺序（后端按数组顺序逐个叠加），拖 ⋮ 即改顺序。
+ *
+ * 两条铁律：
+ *   ① 只有用户真的改了清单才写回 widget（render 只画界面，绝不写数据）——
+ *      面板首次渲染早于「读回工作流里的保存值」，一旦渲染时就写，会把刚读到的清单盖成空。
+ *   ② 每次都往 localStorage 记一份「上次清单」，新节点 / 清单为空时自动带回来，
+ *      这样重启 ComfyUI、开个空白工作流也不用重新一个个挑。
  * ================================================================== */
 
 const ITP_MLORA_ROW_H = 26;
 const ITP_MLORA_MAX_ROWS = 16;
+const ITP_MLORA_STORE = "gulu.mlora.last.v1";
 
 /** 从 widget 里读出 rows，格式不认识就当空清单 */
 function itpMloraLoad(listW) {
@@ -1335,6 +1342,24 @@ function itpBuildMultiLora(node) {
 
   const loaded = itpMloraLoad(listW);
   let rows = loaded.rows;
+  const atBuild = listW ? String(listW.value || "") : "";   // 建节点那一瞬的原文
+
+  // 清单是空的 → 试试记忆里的「上次清单」（新节点直接带上，省得重新挑）
+  let restored = false;
+  let hint = "";
+  if (!rows.length) {
+    try {
+      const raw = localStorage.getItem(ITP_MLORA_STORE);
+      if (raw) {
+        const mem = itpMloraLoad({ value: raw }).rows;
+        if (mem.length) {
+          rows = mem;
+          restored = true;
+          hint = "上次清单";
+        }
+      }
+    } catch (e) { /* 隐身模式 / 禁 cookie，忽略 */ }
+  }
 
   const wrap = itpDiv(
     "display:flex;flex-direction:column;gap:4px;padding:2px 6px 8px;" +
@@ -1421,23 +1446,44 @@ function itpBuildMultiLora(node) {
     return [Math.max(380, width || 400), itpMloraHeight(rows.length, bulkOpen)];
   };
 
-  /* ---------------- 存取 ---------------- */
-  function save(fit) {
-    if (listW) listW.value = JSON.stringify({ rows: rows });
-    const on = rows.filter((x) => x.on).length;
-    counter.textContent = rows.length + " 个 · " + on + " 启用";
+  /* ---------------- 存取 ----------------
+   * lastSeen = 上次从 widget 读到的原文，用来判断「值是不是被外部改了」
+   * persist() 只在用户操作后调用；render() 绝不写数据
+   */
+  let lastSeen = listW ? String(listW.value || "") : "";
+  let dragging = false;
+
+  function persist(fit) {
+    if (listW) {
+      const raw = JSON.stringify({ rows: rows });
+      listW.value = raw;
+      lastSeen = raw;
+      try {
+        // 记住「上次清单」；清空清单 = 忘掉默认
+        if (rows.length) localStorage.setItem(ITP_MLORA_STORE, raw);
+        else localStorage.removeItem(ITP_MLORA_STORE);
+      } catch (e) { /* 忽略 */ }
+    }
     itpDirty(node);
     if (fit !== false) itpFit(node, 380);
   }
 
+  /** 用户改了清单：刷新界面 + 落盘 */
+  function applyChange() {
+    render();
+    persist();
+  }
+
+  /** 只画界面（不写任何数据） */
   function render() {
+    const onCnt = rows.filter((x) => x.on).length;
+    counter.textContent = rows.length + " 个 · " + onCnt + " 启用" + (hint ? "  ·  " + hint : "");
     rowsBox.innerHTML = "";
     if (!rows.length) {
       rowsBox.appendChild(itpDiv(
         "font-size:11px;opacity:.45;text-align:center;padding:7px 0;",
         "还没有 LoRA：下面下拉选一个，或点「批量」一次加一堆"
       ));
-      save();
       return;
     }
 
@@ -1467,6 +1513,7 @@ function itpBuildMultiLora(node) {
         el.style.background = "rgba(124,156,255,.20)";
         el.style.boxShadow = "0 0 0 1px rgba(124,156,255,.85)";
         handle.style.cursor = "grabbing";
+        dragging = true;
 
         function onMove(e2) {
           e2.preventDefault();
@@ -1502,7 +1549,8 @@ function itpBuildMultiLora(node) {
             console.log("[GULU工具箱] LoRA 顺序：" +
               rows.map((x) => x.lora.split(/[\\/]/).pop()).join(" → "));
           }
-          render();
+          dragging = false;
+          applyChange();
         }
 
         document.addEventListener("pointermove", onMove, { passive: false });
@@ -1515,7 +1563,7 @@ function itpBuildMultiLora(node) {
       cb.checked = it.on;
       cb.title = "关掉 = 这次不加载这一行";
       cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
-      cb.addEventListener("change", () => { it.on = cb.checked; render(); });
+      cb.addEventListener("change", () => { it.on = cb.checked; applyChange(); });
 
       /* --- 文件名 --- */
       const nm = itpDiv(
@@ -1524,7 +1572,7 @@ function itpBuildMultiLora(node) {
         it.lora.split(/[\\/]/).pop()
       );
       nm.title = it.lora + "\n双击 = 快速开关";
-      nm.addEventListener("dblclick", () => { it.on = !it.on; render(); });
+      nm.addEventListener("dblclick", () => { it.on = !it.on; applyChange(); });
 
       /* --- ⓘ 信息 --- */
       const info = itpBtn("i", "width:16px;min-width:16px;padding:0;font-style:italic;opacity:.6;");
@@ -1545,29 +1593,29 @@ function itpBuildMultiLora(node) {
         "border-radius:4px;padding:0;border:1px solid rgba(128,128,128,.3);" +
         "background:rgba(0,0,0,.22);color:inherit;outline:none;font-family:inherit;" +
         "opacity:" + (it.on ? ".92" : ".45") + ";";
-      function commit() {
+      function applyVal() {
         const v = parseFloat(val.value);
         it.strength = isNaN(v) ? 1.0 : Math.max(-10, Math.min(10, Math.round(v * 100) / 100));
-        render();
+        applyChange();
       }
-      val.addEventListener("change", commit);
+      val.addEventListener("change", applyVal);
       val.addEventListener("keydown", (e2) => {
         e2.stopPropagation();            // 别让 ComfyUI 把键盘当快捷键
         if (e2.key === "Enter") val.blur();
       });
       dec.addEventListener("click", () => {
         it.strength = Math.max(-10, Math.round((it.strength - 0.05) * 100) / 100);
-        render();
+        applyChange();
       });
       inc.addEventListener("click", () => {
         it.strength = Math.min(10, Math.round((it.strength + 0.05) * 100) / 100);
-        render();
+        applyChange();
       });
 
       /* --- 删除 --- */
       const del = itpBtn("×", "width:17px;min-width:17px;padding:0;opacity:.65;");
       del.title = "从清单里删掉这一行";
-      del.addEventListener("click", () => { rows.splice(i, 1); render(); });
+      del.addEventListener("click", () => { rows.splice(i, 1); applyChange(); });
 
       row.appendChild(handle);
       row.appendChild(cb);
@@ -1580,7 +1628,7 @@ function itpBuildMultiLora(node) {
       rowsBox.appendChild(row);
     });
 
-    save();
+    // 注意：这个 render 绝不写 widget —— 只负责画，数据改动只由用户操作触发
   }
 
   /* ---------------- 批量区渲染 ---------------- */
@@ -1656,12 +1704,12 @@ function itpBuildMultiLora(node) {
     bulkQuery = "";
     qInput.value = "";
     toggleBulk(false);
-    render();
+    applyChange();
     console.log(`[GULU工具箱] 批量添加了 ${added} 个 LoRA`);
   });
 
-  allOn.addEventListener("click", () => { rows.forEach((x) => { x.on = true; }); render(); });
-  allOff.addEventListener("click", () => { rows.forEach((x) => { x.on = false; }); render(); });
+  allOn.addEventListener("click", () => { rows.forEach((x) => { x.on = true; }); applyChange(); });
+  allOff.addEventListener("click", () => { rows.forEach((x) => { x.on = false; }); applyChange(); });
 
   addBtn.addEventListener("click", () => {
     const v = sel.value;
@@ -1669,7 +1717,7 @@ function itpBuildMultiLora(node) {
     if (!rows.some((x) => x.lora === v)) rows.push({ lora: v, on: true, strength: 1.0 });
     else console.log("[GULU工具箱] 清单里已经有这个 LoRA 了：" + v);
     sel.value = "";
-    render();
+    applyChange();
     rowsBox.scrollTop = rowsBox.scrollHeight;
   });
 
@@ -1689,15 +1737,42 @@ function itpBuildMultiLora(node) {
     render();
   });
 
-  // 从工作流载入后，widget 值会被覆盖 → 重新读一遍
-  node.__guluMLoraEditor = {
-    reload: function () {
-      rows = itpMloraLoad(listW).rows;
-      render();
-    },
+  /* ---------------- 与 widget 同步（读工作流 / 外部改动） ---------------- */
+
+  /** 值被外部改了（读工作流、撤销…）→ 重新读回来画一遍；force = 不比较直接读 */
+  function syncFromWidget(force) {
+    if (!listW || dragging) return;
+    const raw = String(listW.value || "");
+    if (!force && raw === lastSeen) return;
+    lastSeen = raw;
+    rows = itpMloraLoad(listW).rows;
+    hint = "";
+    render();
+    itpFit(node, 380);
+  }
+
+  node.__guluMLoraEditor = { reload: function () { syncFromWidget(true); } };
+
+  // 前端会把 widgets_values 在 onConfigure 之后的下一拍才写进 widget，
+  // 顺序不可靠 → 再轻量盯一下（700ms 一次字符串比较，开销可忽略）
+  const watcher = setInterval(() => syncFromWidget(false), 700);
+  const prevRemoved = node.onRemoved;
+  node.onRemoved = function () {
+    clearInterval(watcher);
+    return prevRemoved ? prevRemoved.apply(this, arguments) : undefined;
   };
 
-  setTimeout(() => { render(); itpFit(node, 380); itpDirty(node); }, 0);
+  setTimeout(() => {
+    // 这期间 widget 可能被「读工作流」写进了真值 → 以真值为准，绝不能拿记忆值盖掉
+    if (listW && String(listW.value || "") !== atBuild) {
+      syncFromWidget(true);
+    } else {
+      render();
+      if (restored) persist();   // 记忆里带回来的清单要写进 widget，才会跟着工作流存下来
+    }
+    itpFit(node, 380);
+    itpDirty(node);
+  }, 0);
 }
 
 /* ---------------- ⓘ 弹层：LoRA 元数据 ---------------- */
