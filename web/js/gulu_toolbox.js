@@ -468,10 +468,22 @@ function itpBuildLoraEditor(node) {
     return [Math.max(300, width || 340), panelH()];
   };
 
-  function save() {
-    if (listW) listW.value = JSON.stringify(items);
+  /* 只有用户改了清单才写 widget；render 只负责画（否则首次渲染会盖掉读回来的值） */
+  let lastSeen = listW ? String(listW.value || "") : "";
+
+  function persist() {
+    if (listW) {
+      const raw = JSON.stringify(items);
+      listW.value = raw;
+      lastSeen = raw;
+    }
     itpFit(node);
     itpDirty(node);
+  }
+
+  function applyChange() {
+    render();
+    persist();
   }
 
   /** 批量区：按搜索词渲染复选列表 */
@@ -552,7 +564,7 @@ function itpBuildLoraEditor(node) {
     bulkQuery = "";
     qInput.value = "";
     toggleBulk(false);
-    render();
+    applyChange();
     console.log(`[GULU工具箱] 批量添加了 ${added} 个 LoRA`);
   });
 
@@ -563,7 +575,6 @@ function itpBuildLoraEditor(node) {
         "font-size:11px;opacity:.45;text-align:center;padding:6px 0;",
         "还没有 LoRA，用上面的下拉添加"
       ));
-      save();
       return;
     }
 
@@ -576,7 +587,7 @@ function itpBuildLoraEditor(node) {
       cb.type = "checkbox";
       cb.checked = it.on;
       cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
-      cb.addEventListener("change", () => { it.on = cb.checked; render(); });
+      cb.addEventListener("change", () => { it.on = cb.checked; applyChange(); });
 
       const base = it.lora.split(/[\\/]/).pop();
       const nm = itpDiv(
@@ -594,15 +605,15 @@ function itpBuildLoraEditor(node) {
       const inc = itpBtn("▶", "width:18px;min-width:18px;padding:0;");
       dec.addEventListener("click", () => {
         it.strength = Math.round((it.strength - 0.05) * 100) / 100;
-        render();
+        applyChange();
       });
       inc.addEventListener("click", () => {
         it.strength = Math.round((it.strength + 0.05) * 100) / 100;
-        render();
+        applyChange();
       });
 
       const del = itpBtn("×", "width:18px;min-width:18px;padding:0;opacity:.7;");
-      del.addEventListener("click", () => { items.splice(i, 1); render(); });
+      del.addEventListener("click", () => { items.splice(i, 1); applyChange(); });
 
       row.appendChild(cb);
       row.appendChild(nm);
@@ -612,8 +623,7 @@ function itpBuildLoraEditor(node) {
       row.appendChild(del);
       rowsBox.appendChild(row);
     });
-
-    save();
+    // 不写 widget：数据改动只由用户操作触发
   }
 
   itpLoraFiles().then((files) => {
@@ -641,10 +651,37 @@ function itpBuildLoraEditor(node) {
       items.push({ lora: v, on: true, strength: st });
     }
     sel.value = "";
-    render();
+    applyChange();
   });
 
-  node.__guluLoraEditor = { items, render };
+  /** 值被外部改了（读工作流、撤销…）→ 重新读回来画一遍 */
+  function syncFromWidget(force) {
+    if (!listW) return;
+    const raw = String(listW.value || "");
+    if (!force && raw === lastSeen) return;
+    lastSeen = raw;
+    try {
+      const parsed = JSON.parse(raw || "[]");
+      if (Array.isArray(parsed)) {
+        items = parsed.filter((x) => x && x.lora).map((x) => ({
+          lora: String(x.lora),
+          on: x.on !== false,
+          strength: typeof x.strength === "number" ? x.strength : 1.0,
+        }));
+      }
+    } catch (e) { /* 保持原样 */ }
+    render();
+    itpFit(node);
+  }
+
+  node.__guluLoraEditor = { reload: function () { syncFromWidget(true); }, items, render };
+
+  const watcher = setInterval(() => syncFromWidget(false), 700);
+  const prevRemoved = node.onRemoved;
+  node.onRemoved = function () {
+    clearInterval(watcher);
+    return prevRemoved ? prevRemoved.apply(this, arguments) : undefined;
+  };
 
   setTimeout(() => { render(); itpFit(node); itpDirty(node); }, 0);
 }
@@ -763,11 +800,13 @@ function itpUpdatePromptPanel(node, message) {
 
 const ITP_PREFIX_ROW_H = 84;      // 每段占多少高度（备注行 + 内容行）
 const ITP_PREFIX_VISIBLE = 5;     // 面板最多显示几段，多的滚动
+const ITP_PREFIX_STORE = "gulu.prefix.last.v1";
 
-function itpPrefixLoad(node, listW) {
+/** 纯解析：不铺空槽，读到什么就是什么 */
+function itpPrefixParse(text) {
   let items = [];
   try {
-    const parsed = JSON.parse((listW && listW.value) || "[]");
+    const parsed = JSON.parse(text || "[]");
     if (Array.isArray(parsed)) {
       items = parsed.map((x) => ({
         note: String((x && x.note) || ""),
@@ -776,9 +815,20 @@ function itpPrefixLoad(node, listW) {
       }));
     }
   } catch (e) { items = []; }
+  return items;
+}
+
+/** 有实际内容（备注或正文任意一段不为空） */
+function itpPrefixHasContent(list) {
+  return (list || []).some(
+    (x) => String(x.text || "").trim() || String(x.note || "").trim()
+  );
+}
+
+function itpPrefixLoad(node, listW) {
+  const items = itpPrefixParse(listW && listW.value);
   // 空项目：先铺 5 个空槽位，再靠「+ 添加词段」继续加
   if (!items.length) {
-    items = [];
     for (let i = 0; i < 5; i++) items.push({ note: "", text: "", on: true });
   }
   return items;
@@ -793,7 +843,23 @@ function itpBuildPrefixEditor(node) {
   const listW = node.widgets && node.widgets.find((w) => w.name === "词段清单");
   if (listW) itpShow(listW, false);
 
+  const atBuild = listW ? String(listW.value || "") : "";   // 建节点那一瞬的原文
   let items = itpPrefixLoad(node, listW);
+
+  // 词段是空的 → 试试记忆里的「上次词段」（新节点直接带上，省得重打一遍）
+  let restored = false;
+  let hint = "";
+  if (!itpPrefixHasContent(items)) {
+    try {
+      const raw = localStorage.getItem(ITP_PREFIX_STORE);
+      const mem = itpPrefixParse(raw);
+      if (itpPrefixHasContent(mem)) {
+        items = mem;
+        restored = true;
+        hint = "上次词段";
+      }
+    } catch (e) { /* 忽略 */ }
+  }
 
   const wrap = itpDiv(
     "display:flex;flex-direction:column;gap:5px;padding:2px 6px 8px;" +
@@ -857,22 +923,45 @@ function itpBuildPrefixEditor(node) {
       || "（还没有启用的词段；运行后输入提示词会接在后面）";
   }
 
-  function save(fit) {
-    if (listW) listW.value = JSON.stringify(items);
-    counter.textContent = items.length + " 段 / " + items.filter((x) => x.on).length + " 启用";
-    preview();
-    if (fit !== false) { itpFit(node); itpDirty(node); }
-    else itpDirty(node);
+  /* ---------- 存取 ----------
+   * lastSeen = 上次从 widget 读到的原文；persist() 只在用户操作后调用，
+   * render() 只负责画 —— 否则首次渲染会把刚读回来的工作流数据盖成空。
+   */
+  let lastSeen = listW ? String(listW.value || "") : "";
+
+  function persist(fit) {
+    if (listW) {
+      const raw = JSON.stringify(items);
+      listW.value = raw;
+      lastSeen = raw;
+      try {
+        // 记住「上次词段」；把内容清空 = 忘掉这个默认
+        if (itpPrefixHasContent(items)) localStorage.setItem(ITP_PREFIX_STORE, raw);
+        else localStorage.removeItem(ITP_PREFIX_STORE);
+      } catch (e) { /* 忽略 */ }
+    }
+    itpDirty(node);
+    if (fit !== false) itpFit(node);
   }
 
+  /** 用户改了词段：刷新界面 + 落盘 */
+  function applyChange() {
+    render();
+    persist();
+  }
+
+  /** 只画界面（不写任何数据） */
   function render() {
+    counter.textContent = items.length + " 段 / " + items.filter((x) => x.on).length + " 启用"
+      + (hint ? "  ·  " + hint : "");
+    preview();
+
     rowsBox.innerHTML = "";
     if (!items.length) {
       rowsBox.appendChild(itpDiv(
         "font-size:11px;opacity:.45;text-align:center;padding:8px 0;",
         "点下面「+ 添加词段」开始"
       ));
-      save();
       return;
     }
 
@@ -891,7 +980,7 @@ function itpBuildPrefixEditor(node) {
       cb.checked = it.on;
       cb.title = "关掉则这段不进提示词";
       cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
-      cb.addEventListener("change", () => { it.on = cb.checked; render(); });
+      cb.addEventListener("change", () => { it.on = cb.checked; applyChange(); });
 
       const note = document.createElement("input");
       note.type = "text";
@@ -901,7 +990,7 @@ function itpBuildPrefixEditor(node) {
         "flex:1;min-width:0;height:21px;border-radius:5px;padding:0 6px;" +
         "border:1px solid rgba(128,128,128,.3);background:rgba(0,0,0,.2);" +
         "color:inherit;font-size:10px;outline:none;";
-      note.addEventListener("input", () => { it.note = note.value; save(false); });
+      note.addEventListener("input", () => { it.note = note.value; persist(false); });
 
       const up = itpBtn("↑", "width:18px;min-width:18px;padding:0;font-size:10px;");
       const dn = itpBtn("↓", "width:18px;min-width:18px;padding:0;font-size:10px;");
@@ -910,12 +999,12 @@ function itpBuildPrefixEditor(node) {
       dn.title = "下移";
       del.title = "删除这段";
       up.addEventListener("click", () => {
-        if (i > 0) { const t = items[i - 1]; items[i - 1] = items[i]; items[i] = t; render(); }
+        if (i > 0) { const t = items[i - 1]; items[i - 1] = items[i]; items[i] = t; applyChange(); }
       });
       dn.addEventListener("click", () => {
-        if (i < items.length - 1) { const t = items[i + 1]; items[i + 1] = items[i]; items[i] = t; render(); }
+        if (i < items.length - 1) { const t = items[i + 1]; items[i + 1] = items[i]; items[i] = t; applyChange(); }
       });
-      del.addEventListener("click", () => { items.splice(i, 1); render(); });
+      del.addEventListener("click", () => { items.splice(i, 1); applyChange(); });
 
       line1.appendChild(cb);
       line1.appendChild(note);
@@ -933,20 +1022,20 @@ function itpBuildPrefixEditor(node) {
         "border-radius:5px;padding:3px 6px;border:1px solid rgba(128,128,128,.3);" +
         "background:rgba(0,0,0,.2);color:inherit;font-size:11px;line-height:1.35;" +
         "outline:none;font-family:inherit;";
-      body.addEventListener("input", () => { it.text = body.value; save(false); });
+      body.addEventListener("input", () => { it.text = body.value; persist(false); preview(); });
 
       row.appendChild(line1);
       row.appendChild(body);
       rowsBox.appendChild(row);
     });
-    save();
+    // 注意：这个 render 绝不写 widget —— 数据改动只由用户操作触发
   }
 
-  allOn.addEventListener("click", () => { items.forEach((x) => { x.on = true; }); render(); });
-  allOff.addEventListener("click", () => { items.forEach((x) => { x.on = false; }); render(); });
+  allOn.addEventListener("click", () => { items.forEach((x) => { x.on = true; }); applyChange(); });
+  allOff.addEventListener("click", () => { items.forEach((x) => { x.on = false; }); applyChange(); });
   addBtn.addEventListener("click", () => {
     items.push({ note: "", text: "", on: true });
-    render();
+    applyChange();
     rowsBox.scrollTop = rowsBox.scrollHeight;
   });
 
@@ -963,10 +1052,40 @@ function itpBuildPrefixEditor(node) {
   }
 
   node.__guluPrefixUI = { pv };
-  node.__guluPrefixEditor = {
-    reload: function () { items = itpPrefixLoad(node, listW); render(); },
+
+  /** 值被外部改了（读工作流、撤销…）→ 重新读回来画一遍 */
+  function syncFromWidget(force) {
+    if (!listW) return;
+    const raw = String(listW.value || "");
+    if (!force && raw === lastSeen) return;
+    lastSeen = raw;
+    items = itpPrefixLoad(node, listW);
+    hint = "";
+    render();
+    itpFit(node);
+  }
+
+  node.__guluPrefixEditor = { reload: function () { syncFromWidget(true); } };
+
+  // 前端写 widgets_values 的时机不可靠 → 再轻量盯一下（700ms 字符串比较）
+  const watcher = setInterval(() => syncFromWidget(false), 700);
+  const prevRemoved = node.onRemoved;
+  node.onRemoved = function () {
+    clearInterval(watcher);
+    return prevRemoved ? prevRemoved.apply(this, arguments) : undefined;
   };
-  setTimeout(() => { render(); itpFit(node); itpDirty(node); }, 0);
+
+  setTimeout(() => {
+    // 这期间 widget 可能被「读工作流」写进了真值 → 以真值为准，不能拿记忆值盖掉
+    if (listW && String(listW.value || "") !== atBuild) {
+      syncFromWidget(true);
+    } else {
+      render();
+      if (restored) persist();
+    }
+    itpFit(node);
+    itpDirty(node);
+  }, 0);
 }
 
 /** 运行后把"含输入提示词"的完整结果写进预览 */
@@ -1966,6 +2085,9 @@ if (ITP_APP && typeof ITP_APP.registerExtension === "function") {
             for (const name of hidden) itpShow(find(name), false);
             if (conf.panel === "prefix" && node.__guluPrefixEditor) {
               node.__guluPrefixEditor.reload();
+            }
+            if (conf.panel === "lora" && node.__guluLoraEditor && node.__guluLoraEditor.reload) {
+              node.__guluLoraEditor.reload();
             }
             if (conf.panel === "mlora" && node.__guluMLoraEditor) {
               node.__guluMLoraEditor.reload();
