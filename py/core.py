@@ -524,3 +524,84 @@ def save_temp_preview(pil, prefix="gulu", max_edge=None, quality=None):
     except Exception as e:
         print(f"[GULU工具箱] 预览图生成失败（不影响处理）：{e}")
         return None
+
+
+# ---------------------------------------------------------------- 按比例算分辨率（2026-12-06 新增）
+# 只追加，不改动上面任何旧函数。供「📏 分辨率计算」节点与「📐 按边压缩」共用一套口径。
+
+DEFAULT_PORTRAIT_RATIO = "2:3"
+DEFAULT_LANDSCAPE_RATIO = "16:9"
+
+# 短边 : 长边 的允许范围，挡住 1:99 这种手滑填法把显存打爆
+RATIO_MIN = 0.25
+RATIO_MAX = 4.0
+
+# 朝向中文名（写进 UI 事件，节点面板直接显示）
+ORIENT_PORTRAIT = "竖图"
+ORIENT_LANDSCAPE = "横图"
+ORIENT_SQUARE = "正方形"
+
+
+def parse_ratio_text(text, default_ratio):
+    """
+    把用户填的 "2:3" / "16:9" 解析成 (宽, 高) 浮点数。
+    全角冒号 / 斜杠 / x / 星号 / "比" 都当分隔符；写错了退回默认值，不抛异常。
+    """
+    raw = str(text or "").strip().lower()
+    if raw:
+        for ch in ("：", "/", "\\", "x", "*", "比"):
+            raw = raw.replace(ch, ":")
+        parts = [p.strip() for p in raw.split(":") if p.strip()]
+        if len(parts) == 2:
+            try:
+                w, h = float(parts[0]), float(parts[1])
+                if w > 0 and h > 0:
+                    return w, h
+            except ValueError:
+                pass
+    return default_ratio
+
+
+def calc_ratio_size(w, h, short_edge, portrait_ratio=DEFAULT_PORTRAIT_RATIO,
+                    landscape_ratio=DEFAULT_LANDSCAPE_RATIO, align=8):
+    """
+    按输入图的朝向 + 设定比例算输出分辨率（短边固定，绝不拉伸）。
+
+        · 宽 > 高 -> 横图，用横图比例，短边 = 高
+        · 宽 < 高 -> 竖图，用竖图比例，短边 = 宽
+        · 宽 = 高 -> 正方形，固定 1:1（不套用户填的比例）
+
+    返回 (输出宽, 输出高, 朝向中文名, 实际生效的比例文本)。
+    对齐倍数沿用 core.align_down 的向下取整口径；比例两边都做范围钳制。
+    """
+    w, h = int(w), int(h)
+    a = max(0, int(align or 0))
+
+    if w > h:
+        orient = ORIENT_LANDSCAPE
+        rw, rh = parse_ratio_text(landscape_ratio, (16.0, 9.0))
+    elif w < h:
+        orient = ORIENT_PORTRAIT
+        rw, rh = parse_ratio_text(portrait_ratio, (2.0, 3.0))
+    else:
+        orient = ORIENT_SQUARE
+        rw, rh = 1.0, 1.0
+
+    ratio_cn = "1:1" if orient == ORIENT_SQUARE else f"{rw:g}:{rh:g}"
+
+    # 短边先对齐（默认 1024 本身就是 8 的倍数，这里防手填 1001 这种值）
+    s = max(64, int(short_edge or 0))
+    if a > 1:
+        s = max(a, (s // a) * a)
+
+    factor = (rh / rw) if orient == ORIENT_PORTRAIT else (rw / rh)
+    factor = max(RATIO_MIN, min(RATIO_MAX, factor))
+    long_edge = max(1, int(round(s * factor)))
+    if a > 1:
+        long_edge = max(a, (long_edge // a) * a)
+
+    if orient == ORIENT_PORTRAIT:
+        return s, long_edge, orient, ratio_cn
+    if orient == ORIENT_LANDSCAPE:
+        return long_edge, s, orient, ratio_cn
+    return s, s, orient, ratio_cn

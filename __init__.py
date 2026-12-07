@@ -5,7 +5,9 @@ GULU工具箱（ComfyUI-GULU-Toolbox）
 自用节点合集。目前包含：
 
     🖼️ 图像后处理导出   —— 压缩（PNG / JPG）+ 贴透明底水印 + 保存到指定目录
+    📏 分辨率计算       —— 识别横图 / 竖图 / 正方形，按固定比例算宽高，不改图
     📐 按边压缩         —— 按长边 / 短边等比压缩，可对齐到指定倍数，输出宽高
+                           也可接「📏 分辨率计算」的宽高按指定尺寸压缩
     📂 图像批量顺序导入 —— 逐张读图，每张跑完自动下一张，全部跑完自动结束
     🔁 LoRA 轮转         —— 登记多个 LoRA，一次运行逐个出图
     🧬 多 LoRA 加载器    —— 一条链叠多个 LoRA，可开关 / 调强度 / 拖拽排序
@@ -21,7 +23,7 @@ GULU工具箱（ComfyUI-GULU-Toolbox）
 """
 
 from .py.node_post import ImagePostExportCN
-from .py.node_resize import ImageEdgeResizeCN
+from .py.node_resize import ImageEdgeResizeCN, ImageRatioSizeCN
 from .py.node_batch_loader import ImageBatchLoopLoader
 from .py.node_lora_cycle import LoRACycleCN
 from .py.node_multi_lora import MultiLoraLoaderCN
@@ -34,6 +36,7 @@ NODE_CLASS_MAPPINGS = {
     # 注意：ImagePostExportCN 这个 ID 不要改，已有工作流引用了它
     "ImagePostExportCN": ImagePostExportCN,
     "ImageEdgeResizeCN": ImageEdgeResizeCN,
+    "ImageRatioSizeCN": ImageRatioSizeCN,
     "ImageBatchLoopLoader": ImageBatchLoopLoader,
     "LoRACycleCN": LoRACycleCN,
     "MultiLoraLoaderCN": MultiLoraLoaderCN,
@@ -46,6 +49,7 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "ImagePostExportCN": "🖼️ 图像后处理导出",
     "ImageEdgeResizeCN": "📐 按边压缩",
+    "ImageRatioSizeCN": "📏 分辨率计算",
     "ImageBatchLoopLoader": "📂 图像批量顺序导入",
     "LoRACycleCN": "🔁 LoRA 轮转",
     "MultiLoraLoaderCN": "🧬 多 LoRA 加载器",
@@ -63,4 +67,4 @@ __all__ = [
     "WEB_DIRECTORY",
 ]
 
-print("[GULU工具箱] 已加载：图像后处理导出 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / 多 LoRA 加载器 / GULU 提示词提取 / 批量提示词顺序导入 / 提示词清洗 / 前置提示词拼接")
+print("[GULU工具箱] 已加载：图像后处理导出 / 分辨率计算 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / 多 LoRA 加载器 / GULU 提示词提取 / 批量提示词顺序导入 / 提示词清洗 / 前置提示词拼接")

@@ -47,6 +47,15 @@ const ITP_NODES = {
     rules: {},
     hide: [],
     panel: "size",      // 显示计算后的宽高
+    // 老工作流按位置存 widgets_values，没有「目标宽度 / 目标高度」→ 前端塞空串，
+    // ComfyUI 执行前校验 INT 时会 int('') 直接炸（根本进不到后端 run）。
+    // 这里补成 0 = 走原来的按边压缩，和后端默认值一致。
+    defaults: { "目标宽度": 0, "目标高度": 0 },
+  },
+  ImageRatioSizeCN: {
+    rules: {},
+    hide: [],
+    panel: "size",      // 和按边压缩共用尺寸面板
   },
   LoRACycleCN: {
     rules: {},
@@ -196,6 +205,101 @@ function itpDiv(css, text) {
   return el;
 }
 
+/* ==================================================================
+ * 列表拉伸条（多 LoRA / 前置词段 / LoRA 轮转 三个面板共用）
+ * ------------------------------------------------------------------
+ * 为什么需要：这些面板的高度原先写死（最多 N 行），widget.computeSize
+ * 每次返回固定值、itpFit 又把节点尺寸顶回这个值 —— 节点右下角拖不动，
+ * 列表里再多内容也只能在固定几行里滚。
+ *
+ * 做法：列表下方加一条 ns-resize 拉伸条，按住上下拖 = 改「可见行数」，
+ * 同步改列表 maxHeight + widget.computeSize + 节点尺寸。行数写进
+ * localStorage，下次开节点 / 重启 ComfyUI 还在，不用每次重拉。
+ * ================================================================== */
+
+const ITP_VIEW_STORE = "gulu.panel.viewrows.v1";
+
+function itpLoadViewRows(key, def) {
+  try {
+    const o = JSON.parse(localStorage.getItem(ITP_VIEW_STORE) || "{}");
+    const v = Number(o[key]);
+    if (isFinite(v) && v >= 2) return Math.round(v);
+  } catch (e) { /* 隐身模式 / 禁 localStorage，忽略 */ }
+  return def;
+}
+
+function itpSaveViewRows(key, n) {
+  try {
+    const o = JSON.parse(localStorage.getItem(ITP_VIEW_STORE) || "{}");
+    o[key] = Math.round(n);
+    localStorage.setItem(ITP_VIEW_STORE, JSON.stringify(o));
+  } catch (e) { /* 忽略 */ }
+}
+
+/**
+ * 给滚动列表装一条拉伸条。
+ * ctx = {
+ *   node, widget, rowsBox, host, before(可选), key,
+ *   rowH, defRows, minRows, maxRows, minW,
+ *   totalH(viewRows) -> 面板总像素高,
+ *   fit() -> 重排节点尺寸
+ * }
+ */
+function itpAddListResize(ctx) {
+  let view = itpLoadViewRows(ctx.key, ctx.defRows);
+  const clamp = (n) => Math.max(ctx.minRows || 2, Math.min(ctx.maxRows, Math.round(n)));
+
+  function sync(save) {
+    view = clamp(view);
+    ctx.rowsBox.style.maxHeight = (view * ctx.rowH) + "px";
+    ctx.widget.computeSize = function (width) {
+      return [Math.max(ctx.minW || ITP_MIN_W, width || ctx.minW || ITP_MIN_W), ctx.totalH(view)];
+    };
+    if (save) itpSaveViewRows(ctx.key, view);
+    ctx.fit();
+    itpDirty(ctx.node);
+  }
+  sync(false);
+
+  const bar = itpDiv(
+    "flex:none;height:12px;display:flex;align-items:center;justify-content:center;" +
+    "cursor:ns-resize;user-select:none;touch-action:none;color:inherit;" +
+    "font-size:11px;line-height:1;letter-spacing:3px;opacity:.45;",
+    "···"
+  );
+  bar.title = "按住上下拖动 = 改变列表可见高度（会记住，不用每次重拉）";
+  bar.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();          // 别让 ComfyUI 把这当成拖动整个节点
+    const startY = ev.clientY;
+    const startView = view;
+    bar.style.opacity = "1";
+    bar.style.background = "rgba(124,156,255,.18)";
+    bar.style.borderRadius = "4px";
+
+    function move(e) {
+      e.preventDefault();
+      const next = clamp(startView + Math.round((e.clientY - startY) / ctx.rowH));
+      if (next !== view) { view = next; sync(false); }
+    }
+    function up() {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      bar.style.opacity = "";
+      bar.style.background = "";
+      bar.style.borderRadius = "";
+      itpSaveViewRows(ctx.key, view);
+    }
+    document.addEventListener("pointermove", move, { passive: false });
+    document.addEventListener("pointerup", up);
+  });
+
+  if (ctx.before && ctx.host.insertBefore) ctx.host.insertBefore(bar, ctx.before);
+  else ctx.host.appendChild(bar);
+
+  return { get view() { return view; } };
+}
+
 function itpBuildSizePanel(node) {
   const wrap = itpDiv(
     "display:flex;flex-direction:column;justify-content:center;gap:2px;" +
@@ -237,7 +341,10 @@ function itpUpdateSizePanel(node, message) {
   ui.big.textContent = `${item.width} × ${item.height}`;
 
   const parts = [];
-  if (item.scaled) {
+  // 后端给了 note 就优先显示（分辨率计算节点 / 外部指定尺寸模式），否则维持老文案
+  if (item.note) {
+    parts.push(item.note);
+  } else if (item.scaled) {
     parts.push(`原图 ${item.src_width}×${item.src_height} 已缩放`);
   } else {
     parts.push(`未缩放（原图 ${item.src_width}×${item.src_height}）`);
@@ -377,8 +484,8 @@ function itpBtn(label, css) {
   return b;
 }
 
-function itpLoraPanelHeight(count, bulkOpen) {
-  const rows = Math.min(Math.max(count, 1), ITP_LORA_MAX_ROWS);
+function itpLoraPanelHeight(count, bulkOpen, viewRows) {
+  const rows = Math.min(Math.max(count, 1), viewRows || ITP_LORA_MAX_ROWS);
   let h = 36 + rows * ITP_LORA_ROW_H + (count ? 0 : 22) + 10;
   if (bulkOpen) h += 196;   // 搜索框 + 复选列表 + 按钮行
   return h;
@@ -463,10 +570,14 @@ function itpBuildLoraEditor(node) {
     serialize: false,
     hideOnZoom: false,
   });
-  function panelH() { return itpLoraPanelHeight(items.length, bulkOpen); }
-  widget.computeSize = function (width) {
-    return [Math.max(300, width || 340), panelH()];
-  };
+  // 拉伸条放在列表后面；wrap 里 head/bulkBox/rowsBox 已 append，拉伸条会接在 rowsBox 之后
+  itpAddListResize({
+    node, widget, rowsBox, host: wrap,
+    key: "lora", rowH: ITP_LORA_ROW_H,
+    defRows: ITP_LORA_MAX_ROWS, minRows: 2, maxRows: 30, minW: 300,
+    totalH: (v) => itpLoraPanelHeight(items.length, bulkOpen, v),
+    fit: () => itpFit(node),
+  });
 
   /* 只有用户改了清单才写 widget；render 只负责画（否则首次渲染会盖掉读回来的值） */
   let lastSeen = listW ? String(listW.value || "") : "";
@@ -834,8 +945,8 @@ function itpPrefixLoad(node, listW) {
   return items;
 }
 
-function itpPrefixPanelHeight(count) {
-  const rows = Math.min(Math.max(count, 1), ITP_PREFIX_VISIBLE);
+function itpPrefixPanelHeight(count, viewRows) {
+  const rows = Math.min(Math.max(count, 1), viewRows || ITP_PREFIX_VISIBLE);
   return 30 + rows * ITP_PREFIX_ROW_H + 30 + 74 + 12;
 }
 
@@ -906,9 +1017,13 @@ function itpBuildPrefixEditor(node) {
     serialize: false,
     hideOnZoom: false,
   });
-  widget.computeSize = function (width) {
-    return [Math.max(340, width || 360), itpPrefixPanelHeight(items.length)];
-  };
+  itpAddListResize({
+    node, widget, rowsBox, host: wrap, before: foot,
+    key: "prefix", rowH: ITP_PREFIX_ROW_H,
+    defRows: ITP_PREFIX_VISIBLE, minRows: 2, maxRows: 20, minW: 340,
+    totalH: (v) => itpPrefixPanelHeight(items.length, v),
+    fit: () => itpFit(node),
+  });
 
   function sepOf() {
     const w = node.widgets && node.widgets.find((x) => x.name === "分隔符");
@@ -1445,8 +1560,8 @@ function itpMloraLoad(listW) {
   return { rows };
 }
 
-function itpMloraHeight(count, bulkOpen) {
-  const rows = Math.min(Math.max(count, 1), ITP_MLORA_MAX_ROWS);
+function itpMloraHeight(count, bulkOpen, viewRows) {
+  const rows = Math.min(Math.max(count, 1), viewRows || ITP_MLORA_MAX_ROWS);
   let h = 26 + rows * ITP_MLORA_ROW_H + (count ? 0 : 24) + 28 + 14;
   if (bulkOpen) h += 200;
   return h;
@@ -1561,9 +1676,14 @@ function itpBuildMultiLora(node) {
     serialize: false,
     hideOnZoom: false,
   });
-  widget.computeSize = function (width) {
-    return [Math.max(380, width || 400), itpMloraHeight(rows.length, bulkOpen)];
-  };
+  // 高度与可见行数绑定：拉伸条改行数 → computeSize 跟着变 → 节点真的能长高
+  const mloraResize = itpAddListResize({
+    node, widget, rowsBox, host: wrap, before: foot,
+    key: "mlora", rowH: ITP_MLORA_ROW_H,
+    defRows: ITP_MLORA_MAX_ROWS, minRows: 3, maxRows: 40, minW: 380,
+    totalH: (v) => itpMloraHeight(rows.length, bulkOpen, v),
+    fit: () => itpFit(node, 380),
+  });
 
   /* ---------------- 存取 ----------------
    * lastSeen = 上次从 widget 读到的原文，用来判断「值是不是被外部改了」
