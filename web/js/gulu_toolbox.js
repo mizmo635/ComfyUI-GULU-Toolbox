@@ -590,6 +590,19 @@ function itpBtn(label, css) {
   return b;
 }
 
+/**
+ * 当前轮到的 LoRA 下标（读隐藏控件「循环位置」）。
+ * ★ 这个值必须来自 widget 而不是 memory：PNG 拖回工作流时，框架会把它当时的值写回
+ *   widget，面板里的勾只有这样才会落在「出那张图时用的 LoRA」那一行。
+ */
+function itpLoraActiveIndex(node, count) {
+  const w = node.widgets && node.widgets.find((x) => x.name === "循环位置");
+  let v = (w && typeof w.value === "number") ? Math.round(w.value) : 0;
+  if (!isFinite(v) || v < 0) v = 0;
+  if (count && v >= count) v = 0;          // 越界归零，与后端 run() 保持一致
+  return v;
+}
+
 function itpBuildLoraEditor(node) {
   const listW = node.widgets && node.widgets.find((w) => w.name === "LoRA清单");
   if (listW) itpShow(listW, false);      // 原始输入框只当数据容器，不显示
@@ -600,7 +613,7 @@ function itpBuildLoraEditor(node) {
     if (Array.isArray(parsed)) {
       items = parsed.filter((x) => x && x.lora).map((x) => ({
         lora: String(x.lora),
-        on: x.on !== false,
+        on: true,               // 加进清单就参与轮转；on 只为兼容旧格式保留
         strength: typeof x.strength === "number" ? x.strength : 1.0,
       }));
     }
@@ -727,6 +740,7 @@ function itpBuildLoraEditor(node) {
   /* 只有用户改了清单才写 widget；render 只负责画（否则首次渲染会盖掉读回来的值） */
   let lastSeen = listW ? String(listW.value || "") : "";
   const atBuild = lastSeen;      // 建节点那一瞬的原文（判断这之后有没有被「读工作流」写过）
+  let lastActive = -1;           // 上次画出来的「当前 LoRA」下标（循环位置变了要重画勾）
 
   function persist(fit) {
     if (listW) {
@@ -838,6 +852,8 @@ function itpBuildLoraEditor(node) {
 
   function render() {
     const keepScroll = rowsBox.scrollTop || 0;   // 重建行前记住滚动位置，避免被弹回顶上
+    const activeIdx = itpLoraActiveIndex(node, items.length);
+    lastActive = activeIdx;
     rowsBox.innerHTML = "";
     if (!items.length) {
       rowsBox.scrollTop = 0;
@@ -849,27 +865,33 @@ function itpBuildLoraEditor(node) {
     }
 
     items.forEach((it, i) => {
+      const isCur = (i === activeIdx);
+      /* 勾 = 「当前轮到的 LoRA」指示，不是开关：加进清单的都会轮转，勾每轮自动移到下一行 */
       const row = itpDiv(
-        "display:flex;align-items:center;gap:4px;height:" + ITP_LORA_ROW_H + "px;flex:none;"
+        "display:flex;align-items:center;gap:4px;height:" + ITP_LORA_ROW_H + "px;flex:none;" +
+        "padding:0 3px;border-radius:5px;box-sizing:border-box;" +
+        "background:" + (isCur ? "rgba(124,156,255,.16)" : "transparent") + ";" +
+        "border:1px solid " + (isCur ? "rgba(124,156,255,.42)" : "transparent") + ";"
       );
 
       const cb = document.createElement("input");
       cb.type = "checkbox";
-      cb.checked = it.on;
-      cb.style.cssText = "flex:none;margin:0;cursor:pointer;accent-color:#7c9cff;";
-      cb.addEventListener("change", () => { it.on = cb.checked; applyChange(); });
+      cb.checked = isCur;
+      cb.title = isCur ? "当前激活：本轮用的就是它" : "轮到这一项时会自动打勾";
+      cb.style.cssText = "flex:none;margin:0;accent-color:#7c9cff;pointer-events:none;";
 
       const base = it.lora.split(/[\\/]/).pop();
       const nm = itpDiv(
         "flex:1;min-width:0;font-size:11px;white-space:nowrap;overflow:hidden;" +
-        "text-overflow:ellipsis;opacity:" + (it.on ? "1" : ".42") + ";",
+        "text-overflow:ellipsis;" + (isCur ? "font-weight:600;" : ""),
         base
       );
       nm.title = it.lora;
+      if (isCur) nm.title = it.lora + "\n← 当前激活（本轮用它出图）";
 
       const dec = itpBtn("◀", "width:18px;min-width:18px;padding:0;");
       const val = itpDiv(
-        "flex:none;width:36px;text-align:center;font-size:11px;opacity:" + (it.on ? ".85" : ".42") + ";",
+        "flex:none;width:36px;text-align:center;font-size:11px;opacity:.85;",
         it.strength.toFixed(2)
       );
       const inc = itpBtn("▶", "width:18px;min-width:18px;padding:0;");
@@ -926,20 +948,31 @@ function itpBuildLoraEditor(node) {
     rowsBox.scrollTop = rowsBox.scrollHeight;   // 新加的行如果超出当前可见高度，滚过去让它露出来
   });
 
-  /** 值被外部改了（读工作流、撤销…）→ 重新读回来画一遍 */
+  /** 值被外部改了（读工作流、撤销…）→ 重新读回来画一遍；循环位置变了只重画勾 */
   function syncFromWidget(force) {
     if (!listW) return;
     const raw = String(listW.value || "");
-    if (!force && raw === lastSeen) return;
+    const pos = itpLoraActiveIndex(node, items.length);
+    if (!force && raw === lastSeen && pos === lastActive) return;
     lastSeen = raw;
     try {
       const parsed = JSON.parse(raw || "[]");
       if (Array.isArray(parsed)) {
-        items = parsed.filter((x) => x && x.lora).map((x) => ({
-          lora: String(x.lora),
-          on: x.on !== false,
-          strength: typeof x.strength === "number" ? x.strength : 1.0,
-        }));
+        let hadOff = false;
+        items = parsed.filter((x) => x && x.lora).map((x) => {
+          if (x.on === false) hadOff = true;
+          return {
+            lora: String(x.lora),
+            on: true,           // 加进清单就参与轮转；on 只为兼容旧格式保留
+            strength: typeof x.strength === "number" ? x.strength : 1.0,
+          };
+        });
+        // 旧工作流里关掉的行：顺手把 on 改成 true 写回，旧后端重启前也能照常轮转
+        if (hadOff && listW) {
+          const fixed = JSON.stringify(items);
+          listW.value = fixed;
+          lastSeen = fixed;
+        }
       }
     } catch (e) { /* 保持原样 */ }
     render();
@@ -947,7 +980,11 @@ function itpBuildLoraEditor(node) {
     syncMinHeight();
   }
 
-  node.__guluLoraEditor = { reload: function () { syncFromWidget(true); }, items, render };
+  node.__guluLoraEditor = {
+    reload: function () { syncFromWidget(true); },
+    refreshActive: function () { render(); itpDirty(node); },   // 循环位置变了：只把勾挪过去
+    items, render,
+  };
 
   const watcher = setInterval(() => syncFromWidget(false), 700);
   const prevRemoved = node.onRemoved;
@@ -962,6 +999,7 @@ function itpBuildLoraEditor(node) {
       syncFromWidget(true);          // 工作流里的 size 由官方布局恢复，这里只补不低于最小高度
     } else {
       render();
+      lastActive = itpLoraActiveIndex(node, items.length);
       applyInitialHeight();          // 新建节点：默认显示 min(条数, MAX_ROWS) 行
       lastNeed = nodeNeedH();
     }
@@ -3060,7 +3098,13 @@ function itpLoopNodes(app) {
 
 function itpSetLoopIndex(node, value) {
   const w = node.widgets && node.widgets.find((x) => x.name === "循环位置");
-  if (w && typeof value === "number" && isFinite(value)) w.value = value;
+  if (!w || typeof value !== "number" || !isFinite(value)) return;
+  w.value = value;
+  // 面板里的勾跟着循环位置走（开始运行归零 / 每轮推进 / 跑完复位 都走这里）
+  try {
+    const ed = node.__guluLoraEditor;
+    if (ed && typeof ed.refreshActive === "function") ed.refreshActive();
+  } catch (e) { /* 忽略 */ }
 }
 
 function itpFindLoopNode(app, nodeId) {

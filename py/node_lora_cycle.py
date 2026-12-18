@@ -44,6 +44,7 @@ def parse_items(text):
     解析前端面板写回的 JSON 清单 -> [(名字, 启用, 强度)]
     格式：[{"lora": "路径", "on": true, "strength": 0.8}, ...]
     旧版的文本名单（一行一个）也能读，自动降级。
+    注：`on` 字段只为兼容旧工作流保留，轮转已不再看它 —— 加进清单就参与轮转。
     """
     raw = (text or "").strip()
     if not raw:
@@ -183,7 +184,7 @@ class LoRACycleCN:
                 "LoRA清单": ("STRING", {
                     "default": DEFAULT_LIST,
                     "multiline": False,
-                    "tooltip": "由节点上的面板自动维护（JSON），不用手改。用面板里的下拉添加 LoRA、开关决定是否参与轮转、左右箭头调强度。",
+                    "tooltip": "由节点上的面板自动维护（JSON），不用手改。用面板里的下拉添加 LoRA（加进清单就参与轮转）、左右箭头调强度；打勾的那一行是当前轮到的 LoRA。",
                 }),
                 "默认强度": ("FLOAT", {
                     "default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01,
@@ -193,7 +194,7 @@ class LoRACycleCN:
             "optional": {
                 "循环位置": ("INT", {
                     "default": 0, "min": 0, "max": 9999, "step": 1,
-                    "tooltip": "内部参数：每轮由前端自动 +1，不要手填。",
+                    "tooltip": "内部参数：每轮由前端自动 +1（面板里的勾跟着依次移动，并随工作流存进 PNG），不要手填。",
                 }),
             },
         }
@@ -203,18 +204,15 @@ class LoRACycleCN:
         if not items:
             raise ValueError("LoRA 清单是空的 —— 在节点面板里点下拉选一个 LoRA 加进来")
 
-        # 只轮转「开关打开」的
-        enabled = [it for it in items if it[1]]
-        if not enabled:
-            raise ValueError("清单里的 LoRA 全部关掉了，至少打开一个开关")
-
-        total = len(enabled)
+        # 加进清单的全部参与轮转（不再看 on 字段：面板里的勾只表示「当前轮到谁」）
+        total = len(items)
         idx = int(循环位置 or 0)
         if idx < 0 or idx >= total:
-            print(f"[GULU工具箱] LoRA 轮转位置 {idx} 超出启用数 {total}，回到第一个")
+            if idx != 0:
+                print(f"[GULU工具箱] LoRA 轮转位置 {idx} 超出清单数 {total}，回到第一个")
             idx = 0
 
-        name, _on, strength = enabled[idx]
+        name, _on, strength = items[idx]
         if strength is None:
             strength = float(默认强度)
 
