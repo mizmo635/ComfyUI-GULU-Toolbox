@@ -15,6 +15,8 @@ GULU工具箱（ComfyUI-GULU-Toolbox）
     📝 批量提示词顺序导入 —— 一个文本文件里多条正面提示词，逐条喂给工作流
     🧹 提示词清洗        —— 把反推出的 caption 洗成可直接喂编码器的单段提示词
     🧩 前置提示词拼接    —— 多词段可开关 / 可备注，拼成人物基本信息前缀，输入提示词接在后面
+    🎯 局部重绘 · 入口   —— 从原图裁出选区交给 Qwen 编辑工作流，输出原图 + 坐标 + 编辑包
+    🧩 局部重绘 · 出口   —— 把 Qwen 修好的图贴回原位置，自动差异蒙版 / 羽化 / 像素级微调
 
 随机提示词的 ComfyUI 节点已移除；纯引擎 py/randprompt_engine.py 与词库保留，
 仅供 agent 技能「标签库抽词出图提示词」调用（draw.py --out roll）。
@@ -31,6 +33,7 @@ from .py.node_gulu_extract import GuluPromptExtractCN
 from .py.node_prompt_loader import PromptBatchLoopLoader
 from .py.node_prompt_clean import PromptCleanCN
 from .py.node_prompt_prefix import PromptPrefixCN
+from .py.node_edit_io import GuluEditLoadCN, GuluEditCompositeCN
 
 NODE_CLASS_MAPPINGS = {
     # 注意：ImagePostExportCN 这个 ID 不要改，已有工作流引用了它
@@ -44,6 +47,8 @@ NODE_CLASS_MAPPINGS = {
     "PromptBatchLoopLoader": PromptBatchLoopLoader,
     "PromptCleanCN": PromptCleanCN,
     "PromptPrefixCN": PromptPrefixCN,
+    "GuluEditLoadCN": GuluEditLoadCN,
+    "GuluEditCompositeCN": GuluEditCompositeCN,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -57,6 +62,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PromptBatchLoopLoader": "📝 批量提示词顺序导入",
     "PromptCleanCN": "🧹 提示词清洗",
     "PromptPrefixCN": "🧩 前置提示词拼接",
+    "GuluEditLoadCN": "🎯 局部重绘 · 入口",
+    "GuluEditCompositeCN": "🧩 局部重绘 · 出口",
 }
 
 WEB_DIRECTORY = "./web"
@@ -67,4 +74,4 @@ __all__ = [
     "WEB_DIRECTORY",
 ]
 
-print("[GULU工具箱] 已加载：图像后处理导出 / 分辨率计算 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / 多 LoRA 加载器 / GULU 提示词提取 / 批量提示词顺序导入 / 提示词清洗 / 前置提示词拼接")
+print("[GULU工具箱] 已加载：图像后处理导出 / 分辨率计算 / 按边压缩 / 图像批量顺序导入 / LoRA 轮转 / 多 LoRA 加载器 / GULU 提示词提取 / 批量提示词顺序导入 / 提示词清洗 / 前置提示词拼接 / 局部重绘入口 / 局部重绘出口")
