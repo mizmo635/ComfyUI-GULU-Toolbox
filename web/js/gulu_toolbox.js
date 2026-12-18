@@ -3669,8 +3669,251 @@ function itpBuildMultiLora(node) {
     syncMinHeight();
   }
 
+  /* ---------------- 右键菜单：置顶 / 置底 / 替换（只排序或换文件，不锁定） ---------------- */
+  let rowMenuEl = null;
+  let replacePopEl = null;
+
+  function placePopup(el, x, y) {
+    const vw = (window && window.innerWidth) || 1280;
+    const vh = (window && window.innerHeight) || 800;
+    const r = (el.getBoundingClientRect && el.getBoundingClientRect()) || { width: 0, height: 0 };
+    const w = r.width || el.offsetWidth || 120;
+    const h = r.height || el.offsetHeight || 80;
+    let left = (typeof x === "number" && isFinite(x)) ? x : 8;
+    let top = (typeof y === "number" && isFinite(y)) ? y : 8;
+    if (left + w > vw - 8) left = Math.max(8, vw - w - 8);
+    if (top + h > vh - 8) top = Math.max(8, vh - h - 8);
+    el.style.left = left + "px";
+    el.style.top = top + "px";
+  }
+
+  function onRowMenuDocDown(ev) {
+    if (rowMenuEl && rowMenuEl.contains && ev && ev.target && rowMenuEl.contains(ev.target)) return;
+    closeRowMenu();
+  }
+  function onRowMenuKey(ev) {
+    if (ev && ev.key === "Escape") closeRowMenu();
+  }
+  function closeRowMenu() {
+    if (rowMenuEl) {
+      if (rowMenuEl.parent && rowMenuEl.parent.removeChild) rowMenuEl.parent.removeChild(rowMenuEl);
+      else if (rowMenuEl.remove) rowMenuEl.remove();
+      rowMenuEl = null;
+    }
+    document.removeEventListener("pointerdown", onRowMenuDocDown, true);
+    document.removeEventListener("keydown", onRowMenuKey, true);
+  }
+  function onReplaceDocDown(ev) {
+    if (replacePopEl && replacePopEl.contains && ev && ev.target && replacePopEl.contains(ev.target)) return;
+    closeReplacePop();
+  }
+  function closeReplacePop() {
+    if (replacePopEl) {
+      if (replacePopEl.parent && replacePopEl.parent.removeChild) replacePopEl.parent.removeChild(replacePopEl);
+      else if (replacePopEl.remove) replacePopEl.remove();
+      replacePopEl = null;
+    }
+    document.removeEventListener("pointerdown", onReplaceDocDown, true);
+  }
+  function closeMenus() { closeRowMenu(); closeReplacePop(); }
+
+  const MENU_CSS =
+    "position:fixed;z-index:100000;min-width:112px;padding:4px;border-radius:8px;" +
+    "box-sizing:border-box;background:rgba(30,30,36,.98);" +
+    "border:1px solid rgba(150,150,175,.45);box-shadow:0 10px 30px rgba(0,0,0,.6);" +
+    "color:#e9e9f0;font-size:12px;line-height:1.35;" +
+    "font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;";
+
+  function menuItem(label, title, disabled, onClick) {
+    const d = itpDiv(
+      "padding:5px 10px;border-radius:5px;white-space:nowrap;" +
+      "cursor:" + (disabled ? "not-allowed" : "pointer") + ";" +
+      "opacity:" + (disabled ? ".38" : "1") + ";",
+      label
+    );
+    if (title) d.title = title;
+    if (!disabled) {
+      d.addEventListener("mouseenter", () => { d.style.background = "rgba(124,156,255,.22)"; });
+      d.addEventListener("mouseleave", () => { d.style.background = ""; });
+      d.addEventListener("click", (e2) => {
+        if (e2 && e2.stopPropagation) e2.stopPropagation();
+        onClick();
+      });
+    }
+    return d;
+  }
+
+  /** 把第 i 行移到最前 / 最后（只是排序，不锁定：之后拖 ⋮ 或再置顶置底照样能改） */
+  function moveRow(i, toEnd) {
+    if (i < 0 || i >= rows.length) return;
+    const before = rows.map((x) => x.lora).join("\n");
+    const moved = rows.splice(i, 1)[0];
+    if (toEnd) rows.push(moved); else rows.unshift(moved);
+    const after = rows.map((x) => x.lora).join("\n");
+    if (before !== after) {
+      console.log("[GULU工具箱] LoRA " + (toEnd ? "置底" : "置顶") + "：" + moved.lora.split(/[\\/]/).pop());
+      applyChange();
+    }
+  }
+
+  function openRowMenu(ev, i) {
+    closeMenus();
+    const x = ev ? ev.clientX : 0;
+    const y = ev ? ev.clientY : 0;
+    const menu = itpDiv(MENU_CSS);
+    menu.id = "gulu-mlora-menu";
+    menu.addEventListener("pointerdown", (e2) => { if (e2 && e2.stopPropagation) e2.stopPropagation(); });
+    menu.appendChild(menuItem("置顶", "移到清单最前面（仅排序，不锁定）", i <= 0, () => {
+      closeRowMenu();
+      moveRow(i, false);
+    }));
+    menu.appendChild(menuItem("置底", "移到清单最后面（仅排序，不锁定）", i >= rows.length - 1, () => {
+      closeRowMenu();
+      moveRow(i, true);
+    }));
+    menu.appendChild(menuItem("替换", "输入 LoRA 名称搜索并替换这一行（保留强度）", false, () => {
+      closeRowMenu();
+      openReplacePop(i, x, y);
+    }));
+    rowMenuEl = menu;
+    document.body.appendChild(menu);
+    placePopup(menu, x, y);
+    document.addEventListener("pointerdown", onRowMenuDocDown, true);
+    document.addEventListener("keydown", onRowMenuKey, true);
+  }
+
+  function openReplacePop(i, x, y) {
+    closeMenus();
+    if (i < 0 || i >= rows.length) return;
+    const cur = rows[i].lora;
+    const pop = itpDiv(
+      "position:fixed;z-index:100001;width:300px;padding:8px;border-radius:8px;" +
+      "box-sizing:border-box;background:rgba(30,30,36,.98);" +
+      "border:1px solid rgba(150,150,175,.45);box-shadow:0 10px 30px rgba(0,0,0,.6);" +
+      "color:#e9e9f0;font-family:system-ui,'Segoe UI','Microsoft YaHei',sans-serif;"
+    );
+    pop.id = "gulu-mlora-replace";
+    pop.addEventListener("pointerdown", (e2) => { if (e2 && e2.stopPropagation) e2.stopPropagation(); });
+
+    const head = itpDiv(
+      "font-size:10px;opacity:.62;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+      "替换第 " + (i + 1) + " 行：" + cur.split(/[\\/]/).pop()
+    );
+    head.title = "当前：" + cur;
+
+    const q = document.createElement("input");
+    q.type = "text";
+    q.placeholder = "输入 LoRA 名称 / 目录搜索…";
+    q.style.cssText =
+      "width:100%;box-sizing:border-box;height:24px;border-radius:5px;padding:0 7px;" +
+      "border:1px solid rgba(128,128,128,.35);background:rgba(0,0,0,.28);" +
+      "color:inherit;font-size:11px;outline:none;font-family:inherit;";
+
+    const listEl = itpDiv(
+      "display:flex;flex-direction:column;gap:1px;overflow-y:auto;overflow-x:hidden;" +
+      "max-height:190px;margin-top:6px;padding:2px;border-radius:5px;background:rgba(0,0,0,.16);"
+    );
+    const hint = itpDiv("margin-top:5px;font-size:10px;opacity:.45;text-align:right;", "");
+
+    let query = "";
+
+    function replaceRow(idx, f) {
+      if (idx < 0 || idx >= rows.length || !f) return;
+      if (rows[idx].lora === f) { closeReplacePop(); return; }
+      if (rows.some((r, k) => k !== idx && r.lora === f)) return;   // 已在清单里的不重复替换
+      rows[idx].lora = f;      // 强度 / 开关保持原样
+      console.log("[GULU工具箱] LoRA 替换：" + f.split(/[\\/]/).pop());
+      closeReplacePop();
+      applyChange();
+    }
+
+    function renderReplaceList() {
+      const kw = query.trim().toLowerCase();
+      const matched = kw ? allFiles.filter((f) => f.toLowerCase().indexOf(kw) >= 0) : allFiles;
+      const shown = matched.slice(0, 120);
+      const others = new Set(rows.filter((_, idx) => idx !== i).map((r) => r.lora));
+      listEl.innerHTML = "";
+      if (!allFiles.length) {
+        listEl.appendChild(itpDiv(
+          "font-size:11px;opacity:.45;text-align:center;padding:8px 0;", "LoRA 列表还没读到…"
+        ));
+        hint.textContent = "";
+        return;
+      }
+      if (!shown.length) {
+        listEl.appendChild(itpDiv(
+          "font-size:11px;opacity:.45;text-align:center;padding:8px 0;", "没有匹配的 LoRA"
+        ));
+      }
+      for (const f of shown) {
+        const isCur = (f === cur);
+        const inList = others.has(f);
+        const usable = !isCur && !inList;
+        const row = itpDiv(
+          "display:flex;align-items:center;gap:4px;padding:4px 6px;border-radius:5px;" +
+          "font-size:11px;line-height:1.3;" +
+          "cursor:" + (usable ? "pointer" : "not-allowed") + ";" +
+          "opacity:" + (usable ? ".92" : ".42") + ";"
+        );
+        if (usable) row.dataset.pick = "1";
+        const nm = itpDiv(
+          "flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;",
+          f.split(/[\\/]/).pop()
+        );
+        nm.title = f;
+        row.appendChild(nm);
+        if (isCur) row.appendChild(itpDiv("flex:none;font-size:10px;opacity:.8;", "当前"));
+        else if (inList) row.appendChild(itpDiv("flex:none;font-size:10px;opacity:.8;", "已在清单"));
+        if (usable) {
+          row.addEventListener("mouseenter", () => { row.style.background = "rgba(124,156,255,.22)"; });
+          row.addEventListener("mouseleave", () => { row.style.background = ""; });
+          row.addEventListener("click", (e2) => {
+            if (e2 && e2.stopPropagation) e2.stopPropagation();
+            replaceRow(i, f);
+          });
+        }
+        listEl.appendChild(row);
+      }
+      hint.textContent = "匹配 " + matched.length + " 个" +
+        (matched.length > shown.length ? "（只显示前 " + shown.length + "）" : "") +
+        " · Enter 选第一个 · Esc 取消";
+    }
+
+    q.addEventListener("input", () => { query = q.value; renderReplaceList(); });
+    q.addEventListener("keydown", (e2) => {
+      if (e2 && e2.stopPropagation) e2.stopPropagation();     // 别让 ComfyUI 当快捷键
+      if (!e2) return;
+      if (e2.key === "Escape") { closeReplacePop(); return; }
+      if (e2.key === "Enter") {
+        const first = Array.from(listEl.children).find((c) => c && c.dataset && c.dataset.pick === "1");
+        if (first) first.click();
+      }
+    });
+
+    pop.appendChild(head);
+    pop.appendChild(q);
+    pop.appendChild(listEl);
+    pop.appendChild(hint);
+
+    replacePopEl = pop;
+    document.body.appendChild(pop);
+    placePopup(pop, x, y);
+    renderReplaceList();
+    document.addEventListener("pointerdown", onReplaceDocDown, true);
+    try { if (typeof q.focus === "function") q.focus(); } catch (e) { /* 忽略 */ }
+
+    // 文件列表可能还在异步加载：到了重画一遍
+    if (!allFiles.length) {
+      itpLoraFiles().then((files) => {
+        if (!allFiles.length) allFiles = files.slice();
+        if (replacePopEl === pop) renderReplaceList();
+      });
+    }
+  }
+
   /** 只画界面（不写任何数据） */
   function render() {
+    closeMenus();          // 重画时旧菜单/替换框对应的行号已失效，直接关掉
     const onCnt = rows.filter((x) => x.on).length;
     counter.textContent = rows.length + " 个 · " + onCnt + " 启用" + (hint ? "  ·  " + hint : "");
     // 重建行会清空 rowsBox → scrollTop 被浏览器重置为 0（点强度/开关时整列往上滑）
@@ -3815,6 +4058,13 @@ function itpBuildMultiLora(node) {
       const del = itpBtn("×", "width:17px;min-width:17px;padding:0;opacity:.65;");
       del.title = "从清单里删掉这一行";
       del.addEventListener("click", () => { rows.splice(i, 1); applyChange(); });
+
+      /* --- 右键菜单：置顶 / 置底 / 替换 --- */
+      row.addEventListener("contextmenu", (ev) => {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openRowMenu(ev, i);
+      });
 
       row.appendChild(handle);
       row.appendChild(cb);
@@ -3969,6 +4219,7 @@ function itpBuildMultiLora(node) {
   const prevRemoved = node.onRemoved;
   node.onRemoved = function () {
     clearInterval(watcher);
+    closeMenus();
     return prevRemoved ? prevRemoved.apply(this, arguments) : undefined;
   };
 
