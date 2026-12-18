@@ -837,8 +837,10 @@ function itpBuildLoraEditor(node) {
   });
 
   function render() {
+    const keepScroll = rowsBox.scrollTop || 0;   // 重建行前记住滚动位置，避免被弹回顶上
     rowsBox.innerHTML = "";
     if (!items.length) {
+      rowsBox.scrollTop = 0;
       rowsBox.appendChild(itpDiv(
         "font-size:11px;opacity:.45;text-align:center;padding:6px 0;",
         "还没有 LoRA，用上面的下拉添加"
@@ -891,6 +893,7 @@ function itpBuildLoraEditor(node) {
       row.appendChild(del);
       rowsBox.appendChild(row);
     });
+    rowsBox.scrollTop = keepScroll;      // 画完还原滚动位置
     // 不写 widget：数据改动只由用户操作触发
   }
 
@@ -2864,8 +2867,10 @@ function itpBuildPrefixEditor(node) {
       + (hint ? "  ·  " + hint : "");
     preview();
 
+    const keepScroll = rowsBox.scrollTop || 0;   // 重建行前记住滚动位置，避免被弹回顶上
     rowsBox.innerHTML = "";
     if (!items.length) {
+      rowsBox.scrollTop = 0;
       rowsBox.appendChild(itpDiv(
         "font-size:11px;opacity:.45;text-align:center;padding:8px 0;",
         "点下面「+ 添加词段」开始"
@@ -2936,6 +2941,7 @@ function itpBuildPrefixEditor(node) {
       row.appendChild(body);
       rowsBox.appendChild(row);
     });
+    rowsBox.scrollTop = keepScroll;        // 画完还原滚动位置
     // 注意：这个 render 绝不写 widget —— 数据改动只由用户操作触发
   }
 
@@ -3623,8 +3629,12 @@ function itpBuildMultiLora(node) {
   function render() {
     const onCnt = rows.filter((x) => x.on).length;
     counter.textContent = rows.length + " 个 · " + onCnt + " 启用" + (hint ? "  ·  " + hint : "");
+    // 重建行会清空 rowsBox → scrollTop 被浏览器重置为 0（点强度/开关时整列往上滑）
+    // 先记住滚动位置，画完再还原
+    const keepScroll = rowsBox.scrollTop || 0;
     rowsBox.innerHTML = "";
     if (!rows.length) {
+      rowsBox.scrollTop = 0;
       rowsBox.appendChild(itpDiv(
         "font-size:11px;opacity:.45;text-align:center;padding:7px 0;",
         "还没有 LoRA：下面下拉选一个，或点「批量」一次加一堆"
@@ -3772,6 +3782,7 @@ function itpBuildMultiLora(node) {
       row.appendChild(del);
       rowsBox.appendChild(row);
     });
+    rowsBox.scrollTop = keepScroll;        // 画完还原滚动位置（点 ◀/▶ 不再往上滑）
 
     // 注意：这个 render 绝不写 widget —— 只负责画，数据改动只由用户操作触发
   }
